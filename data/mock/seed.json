@@ -1,0 +1,5 @@
+{
+  "synthetic": true,
+  "profiles": [{"baby_id": "demo-baby", "version": "demo-v1", "confirmed_defaults": {}}],
+  "records": [{"baby_id": "demo-baby", "record_id": "demo-feeding-001", "draft": {"kind": "feeding", "occurred_at": "2026-01-05T10:00:00+08:00", "value": 120, "unit": "mL"}}]
+}

@@ -1,0 +1,9 @@
+# Direct dependencies. Resolve to requirements.txt for CPython 3.12 / Windows x64.
+langgraph>=1.2,<1.3
+langgraph-checkpoint-sqlite>=3,<4
+openai>=2,<3
+mcp>=1,<2
+chromadb>=1,<2
+streamlit>=1.40,<2
+langsmith>=0.4,<1
+python-dotenv>=1,<2
