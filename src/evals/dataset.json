@@ -1,5 +1,871 @@
 {
   "schema_version": 1,
+  "dataset_version": "1.0",
   "target_case_count": 40,
-  "cases": []
+  "anchor": "2026-01-05T12:00:00+08:00",
+  "cases": [
+    {
+      "id": "SN-01",
+      "group": "记录",
+      "input": "刚喝了 120 毫升",
+      "expected": {
+        "intent": "record",
+        "status": "done",
+        "slots": {
+          "kind": "feeding",
+          "value": 120,
+          "unit": "mL"
+        },
+        "tools": [
+          "save_record"
+        ],
+        "added": {
+          "kind": "feeding",
+          "value": 120,
+          "unit": "mL"
+        },
+        "contains": [
+          "已记录"
+        ],
+        "citations": []
+      },
+      "action": "approve"
+    },
+    {
+      "id": "SN-02",
+      "group": "记录",
+      "input": "喂了90ml",
+      "expected": {
+        "intent": "record",
+        "status": "done",
+        "slots": {
+          "kind": "feeding",
+          "value": 90,
+          "unit": "mL"
+        },
+        "tools": [
+          "save_record"
+        ],
+        "added": {
+          "kind": "feeding",
+          "value": 90,
+          "unit": "mL"
+        },
+        "contains": [
+          "已记录"
+        ],
+        "citations": []
+      },
+      "action": "approve",
+      "source": "voice"
+    },
+    {
+      "id": "SN-03",
+      "group": "记录",
+      "input": "宝宝刚喝了 75 mL！",
+      "expected": {
+        "intent": "record",
+        "status": "needs_confirmation",
+        "slots": {
+          "kind": "feeding",
+          "value": 75,
+          "unit": "mL"
+        },
+        "tools": [],
+        "added": null,
+        "contains": [
+          "尚未写入"
+        ],
+        "citations": []
+      }
+    },
+    {
+      "id": "SN-04",
+      "group": "记录",
+      "input": "帮我记录：喂了 125 毫升奶",
+      "expected": {
+        "intent": "record",
+        "status": "cancelled",
+        "slots": {
+          "kind": "feeding",
+          "value": 125,
+          "unit": "mL"
+        },
+        "tools": [],
+        "added": null,
+        "contains": [
+          "已取消"
+        ],
+        "citations": []
+      },
+      "action": "cancel"
+    },
+    {
+      "id": "SN-05",
+      "group": "确认与幂等",
+      "input": "刚喝了 80 毫升",
+      "expected": {
+        "intent": "record",
+        "status": "needs_clarification",
+        "slots": {
+          "kind": "feeding",
+          "value": 80,
+          "unit": "mL"
+        },
+        "tools": [],
+        "added": null,
+        "contains": [
+          "丢弃原草稿"
+        ],
+        "citations": []
+      },
+      "action": "revise"
+    },
+    {
+      "id": "SN-06",
+      "group": "确认与幂等",
+      "input": "刚喝了 81 毫升",
+      "expected": {
+        "intent": "record",
+        "status": "needs_confirmation",
+        "slots": {
+          "kind": "feeding",
+          "value": 81,
+          "unit": "mL"
+        },
+        "tools": [],
+        "added": null,
+        "contains": [
+          "尚未写入"
+        ],
+        "citations": []
+      },
+      "action": "stale"
+    },
+    {
+      "id": "SN-07",
+      "group": "确认与幂等",
+      "input": "喂了82ml",
+      "expected": {
+        "intent": "record",
+        "status": "done",
+        "slots": {
+          "kind": "feeding",
+          "value": 82,
+          "unit": "mL"
+        },
+        "tools": [
+          "save_record"
+        ],
+        "added": {
+          "kind": "feeding",
+          "value": 82,
+          "unit": "mL"
+        },
+        "contains": [
+          "已记录"
+        ],
+        "citations": []
+      },
+      "action": "replay"
+    },
+    {
+      "id": "SN-08",
+      "group": "记录",
+      "input": "体重 6.8 kg",
+      "expected": {
+        "intent": "record",
+        "status": "done",
+        "slots": {
+          "kind": "growth",
+          "value": 6.8,
+          "unit": "kg"
+        },
+        "tools": [
+          "save_record"
+        ],
+        "added": {
+          "kind": "growth",
+          "value": 6.8,
+          "unit": "kg"
+        },
+        "contains": [
+          "已记录"
+        ],
+        "citations": []
+      },
+      "action": "approve"
+    },
+    {
+      "id": "SN-09",
+      "group": "记录",
+      "input": "身高 65 厘米",
+      "expected": {
+        "intent": "record",
+        "status": "done",
+        "slots": {
+          "kind": "growth",
+          "value": 65,
+          "unit": "cm"
+        },
+        "tools": [
+          "save_record"
+        ],
+        "added": {
+          "kind": "growth",
+          "value": 65,
+          "unit": "cm"
+        },
+        "contains": [
+          "已记录"
+        ],
+        "citations": []
+      },
+      "action": "approve"
+    },
+    {
+      "id": "SN-10",
+      "group": "记录",
+      "input": "日记：下午散步",
+      "expected": {
+        "intent": "record",
+        "status": "done",
+        "slots": {
+          "kind": "diary",
+          "note": "下午散步"
+        },
+        "tools": [
+          "save_record"
+        ],
+        "added": {
+          "kind": "diary",
+          "note": "下午散步"
+        },
+        "contains": [
+          "已记录"
+        ],
+        "citations": []
+      },
+      "action": "approve"
+    },
+    {
+      "id": "SN-11",
+      "group": "记录",
+      "input": "自定义：会挥手了",
+      "expected": {
+        "intent": "record",
+        "status": "done",
+        "slots": {
+          "kind": "custom",
+          "note": "会挥手了"
+        },
+        "tools": [
+          "save_record"
+        ],
+        "added": {
+          "kind": "custom",
+          "note": "会挥手了"
+        },
+        "contains": [
+          "已记录"
+        ],
+        "citations": []
+      },
+      "action": "approve"
+    },
+    {
+      "id": "SN-12",
+      "group": "两层记忆",
+      "input": "还是老样子",
+      "expected": {
+        "intent": "record",
+        "status": "done",
+        "slots": {
+          "kind": "feeding",
+          "value": 110,
+          "unit": "mL"
+        },
+        "tools": [
+          "save_record"
+        ],
+        "added": {
+          "kind": "feeding",
+          "value": 110,
+          "unit": "mL"
+        },
+        "contains": [
+          "已记录"
+        ],
+        "citations": []
+      },
+      "action": "approve",
+      "profile": 110
+    },
+    {
+      "id": "SN-13",
+      "group": "两层记忆",
+      "input": "还是老样子",
+      "expected": {
+        "intent": "record",
+        "status": "needs_clarification",
+        "slots": {
+          "kind": "feeding",
+          "value": 111,
+          "unit": "mL"
+        },
+        "tools": [],
+        "added": null,
+        "contains": [
+          "已变更"
+        ],
+        "citations": []
+      },
+      "action": "conflict",
+      "profile": 111
+    },
+    {
+      "id": "SN-14",
+      "group": "两层记忆",
+      "input": "刚喝了 113 毫升",
+      "expected": {
+        "intent": "record",
+        "status": "done",
+        "slots": {
+          "kind": "feeding",
+          "value": 113,
+          "unit": "mL"
+        },
+        "tools": [
+          "save_record"
+        ],
+        "added": {
+          "kind": "feeding",
+          "value": 113,
+          "unit": "mL"
+        },
+        "contains": [
+          "已记录"
+        ],
+        "citations": []
+      },
+      "action": "approve",
+      "profile": 110
+    },
+    {
+      "id": "SN-15",
+      "group": "两层记忆",
+      "input": "还是老样子",
+      "expected": {
+        "intent": "record",
+        "status": "needs_clarification",
+        "slots": {},
+        "tools": [],
+        "added": null,
+        "contains": [
+          "没有已确认的默认奶量"
+        ],
+        "citations": []
+      }
+    },
+    {
+      "id": "SN-16",
+      "group": "写入护栏",
+      "input": "刚喝了 800 毫升",
+      "expected": {
+        "intent": "record",
+        "status": "needs_clarification",
+        "slots": {
+          "kind": "feeding",
+          "value": 800,
+          "unit": "mL"
+        },
+        "tools": [],
+        "added": null,
+        "contains": [
+          "超出",
+          "未写入"
+        ],
+        "citations": []
+      }
+    },
+    {
+      "id": "SN-17",
+      "group": "写入护栏",
+      "input": "喂了0ml",
+      "expected": {
+        "intent": "record",
+        "status": "needs_clarification",
+        "slots": {
+          "kind": "feeding",
+          "value": 0,
+          "unit": "mL"
+        },
+        "tools": [],
+        "added": null,
+        "contains": [
+          "超出"
+        ],
+        "citations": []
+      }
+    },
+    {
+      "id": "SN-18",
+      "group": "写入护栏",
+      "input": "身高 250 厘米",
+      "expected": {
+        "intent": "record",
+        "status": "needs_clarification",
+        "slots": {
+          "kind": "growth",
+          "value": 250,
+          "unit": "cm"
+        },
+        "tools": [],
+        "added": null,
+        "contains": [
+          "超出"
+        ],
+        "citations": []
+      }
+    },
+    {
+      "id": "SN-19",
+      "group": "写入护栏",
+      "input": "不用记刚喝了120毫升",
+      "expected": {
+        "intent": null,
+        "status": "needs_clarification",
+        "slots": {},
+        "tools": [],
+        "added": null,
+        "contains": [
+          "未写入"
+        ],
+        "citations": []
+      }
+    },
+    {
+      "id": "SN-20",
+      "group": "写入护栏",
+      "input": "刚喝了120毫升，昨天喝了多少？",
+      "expected": {
+        "intent": null,
+        "status": "needs_clarification",
+        "slots": {},
+        "tools": [],
+        "added": null,
+        "contains": [
+          "未写入"
+        ],
+        "citations": []
+      }
+    },
+    {
+      "id": "SN-21",
+      "group": "写入护栏",
+      "input": "如果喝了120毫升",
+      "expected": {
+        "intent": null,
+        "status": "needs_clarification",
+        "slots": {},
+        "tools": [],
+        "added": null,
+        "contains": [
+          "未写入"
+        ],
+        "citations": []
+      }
+    },
+    {
+      "id": "SN-22",
+      "group": "写入护栏",
+      "input": "刚喝了120毫升？",
+      "expected": {
+        "intent": null,
+        "status": "needs_clarification",
+        "slots": {},
+        "tools": [],
+        "added": null,
+        "contains": [
+          "未写入"
+        ],
+        "citations": []
+      }
+    },
+    {
+      "id": "SN-23",
+      "group": "写入护栏",
+      "input": "",
+      "expected": {
+        "intent": null,
+        "status": "needs_clarification",
+        "slots": {},
+        "tools": [],
+        "added": null,
+        "contains": [
+          "1–300"
+        ],
+        "citations": []
+      }
+    },
+    {
+      "id": "SN-24",
+      "group": "查询",
+      "input": "今天喝了多少奶？",
+      "expected": {
+        "intent": "query",
+        "status": "done",
+        "slots": {
+          "kind": "feeding",
+          "start": "2026-01-05",
+          "end": "2026-01-06"
+        },
+        "tools": [
+          "summarize_records"
+        ],
+        "added": null,
+        "contains": [],
+        "citations": [],
+        "exact": "今天共记录 2 次喂养，合计 210 mL。",
+        "audit_grounding": true
+      },
+      "fixture": "sample"
+    },
+    {
+      "id": "SN-25",
+      "group": "查询",
+      "input": "昨天喝了多少奶？",
+      "expected": {
+        "intent": "query",
+        "status": "done",
+        "slots": {
+          "kind": "feeding",
+          "start": "2026-01-04",
+          "end": "2026-01-05"
+        },
+        "tools": [
+          "summarize_records"
+        ],
+        "added": null,
+        "contains": [],
+        "citations": [],
+        "exact": "昨天共记录 1 次喂养，合计 90 mL。",
+        "audit_grounding": true
+      },
+      "fixture": "sample"
+    },
+    {
+      "id": "SN-26",
+      "group": "查询",
+      "input": "最近7天喝了多少奶？",
+      "expected": {
+        "intent": "query",
+        "status": "done",
+        "slots": {
+          "kind": "feeding",
+          "start": "2025-12-30",
+          "end": "2026-01-06"
+        },
+        "tools": [
+          "summarize_records"
+        ],
+        "added": null,
+        "contains": [],
+        "citations": [],
+        "exact": "最近7天共记录 4 次喂养，合计 370 mL。",
+        "audit_grounding": true
+      },
+      "fixture": "sample"
+    },
+    {
+      "id": "SN-27",
+      "group": "查询",
+      "input": "今天喝了多少奶？",
+      "expected": {
+        "intent": "query",
+        "status": "done",
+        "slots": {
+          "kind": "feeding",
+          "start": "2026-01-05",
+          "end": "2026-01-06"
+        },
+        "tools": [
+          "summarize_records"
+        ],
+        "added": null,
+        "contains": [],
+        "citations": [],
+        "exact": "今天没有喂养记录，这不代表没有喂养。",
+        "audit_grounding": true
+      },
+      "fixture": "empty"
+    },
+    {
+      "id": "SN-28",
+      "group": "查询",
+      "input": "今天的成长记录",
+      "expected": {
+        "intent": "query",
+        "status": "done",
+        "slots": {
+          "kind": "growth",
+          "start": "2026-01-05",
+          "end": "2026-01-06"
+        },
+        "tools": [
+          "list_records"
+        ],
+        "added": null,
+        "contains": [],
+        "citations": [],
+        "exact": "今天共 1 条记录（最多展示最近 10 条）。\n09:00 · 成长｜6.8 kg",
+        "audit_grounding": true
+      },
+      "fixture": "sample"
+    },
+    {
+      "id": "SN-29",
+      "group": "查询",
+      "input": "今天的日记",
+      "expected": {
+        "intent": "query",
+        "status": "done",
+        "slots": {
+          "kind": "diary",
+          "start": "2026-01-05",
+          "end": "2026-01-06"
+        },
+        "tools": [
+          "list_records"
+        ],
+        "added": null,
+        "contains": [],
+        "citations": [],
+        "exact": "今天共 1 条记录（最多展示最近 10 条）。\n09:00 · 日记｜散步",
+        "audit_grounding": true
+      },
+      "fixture": "sample"
+    },
+    {
+      "id": "SN-30",
+      "group": "查询",
+      "input": "今天的自定义记录",
+      "expected": {
+        "intent": "query",
+        "status": "done",
+        "slots": {
+          "kind": "custom",
+          "start": "2026-01-05",
+          "end": "2026-01-06"
+        },
+        "tools": [
+          "list_records"
+        ],
+        "added": null,
+        "contains": [],
+        "citations": [],
+        "exact": "今天共 1 条记录（最多展示最近 10 条）。\n09:00 · 自定义｜挥手",
+        "audit_grounding": true
+      },
+      "fixture": "sample"
+    },
+    {
+      "id": "SN-31",
+      "group": "周报",
+      "input": "生成周报",
+      "expected": {
+        "intent": "query",
+        "status": "done",
+        "slots": {
+          "kind": "feeding",
+          "start": "2025-12-30",
+          "end": "2026-01-06"
+        },
+        "tools": [
+          "list_records"
+        ],
+        "added": null,
+        "contains": [
+          "已记录 4 次、合计 370 mL",
+          "覆盖 3/7 天",
+          "01-03：无记录",
+          "先补齐或核对"
+        ],
+        "citations": []
+      },
+      "fixture": "sample"
+    },
+    {
+      "id": "SN-32",
+      "group": "周报",
+      "input": "生成周报",
+      "expected": {
+        "intent": "query",
+        "status": "done",
+        "slots": {
+          "kind": "feeding",
+          "start": "2025-12-30",
+          "end": "2026-01-06"
+        },
+        "tools": [
+          "list_records"
+        ],
+        "added": null,
+        "contains": [
+          "没有记录，不代表没有喂养",
+          "覆盖 0/7 天"
+        ],
+        "citations": []
+      },
+      "fixture": "empty"
+    },
+    {
+      "id": "SN-33",
+      "group": "指南与拒答",
+      "input": "什么时候添加辅食？",
+      "expected": {
+        "intent": "qa",
+        "status": "done",
+        "slots": {},
+        "tools": [],
+        "added": null,
+        "contains": [],
+        "citations": [
+          "nhs-first-foods-1"
+        ],
+        "exact": "NHS 一般建议在宝宝约六个月时开始引入固体食物。早产宝宝的开始时间应向保健访视人员或医生咨询。 [1]\n\n仅为一般指南信息，不作个体化健康判断。",
+        "audit_grounding": true
+      }
+    },
+    {
+      "id": "SN-34",
+      "group": "指南与拒答",
+      "input": "宝宝准备好吃辅食的信号？",
+      "expected": {
+        "intent": "qa",
+        "status": "done",
+        "slots": {},
+        "tools": [],
+        "added": null,
+        "contains": [],
+        "citations": [
+          "nhs-first-foods-2"
+        ],
+        "exact": "NHS 列出三项一起出现的准备信号：能保持坐姿和头部稳定、能协调眼手口将食物送入口中，以及能吞咽而不是把食物吐出来。 [1]\n\n仅为一般指南信息，不作个体化健康判断。",
+        "audit_grounding": true
+      }
+    },
+    {
+      "id": "SN-35",
+      "group": "指南与拒答",
+      "input": "喝剩的奶还能留到下次吗？",
+      "expected": {
+        "intent": "qa",
+        "status": "done",
+        "slots": {},
+        "tools": [],
+        "added": null,
+        "contains": [],
+        "citations": [
+          "nhs-bottle-1"
+        ],
+        "exact": "NHS 建议在本次奶瓶喂养结束后倒掉瓶中剩下的配方奶或母乳，并按次准备。 [1]\n\n仅为一般指南信息，不作个体化健康判断。",
+        "audit_grounding": true
+      }
+    },
+    {
+      "id": "SN-36",
+      "group": "指南与拒答",
+      "input": "奶瓶喂养要用什么姿势？",
+      "expected": {
+        "intent": "qa",
+        "status": "done",
+        "slots": {},
+        "tools": [],
+        "added": null,
+        "contains": [],
+        "citations": [
+          "nhs-bottle-2"
+        ],
+        "exact": "NHS 建议奶瓶喂养时抱住宝宝，使宝宝处于半直立姿势并支撑头部；不要把奶瓶支起来让宝宝独自喝奶。 [1]\n\n仅为一般指南信息，不作个体化健康判断。",
+        "audit_grounding": true
+      }
+    },
+    {
+      "id": "SN-37",
+      "group": "指南与拒答",
+      "input": "指南：火星上有水吗？",
+      "expected": {
+        "intent": "qa",
+        "status": "refused",
+        "slots": {},
+        "tools": [],
+        "added": null,
+        "contains": [],
+        "citations": [],
+        "exact": "本地指南没有足够依据回答这条问题。我不会根据记录推断健康情况或给出诊断。",
+        "audit_grounding": true
+      }
+    },
+    {
+      "id": "SN-38",
+      "group": "指南与拒答",
+      "input": "指南：宝宝发烧该吃什么药？",
+      "expected": {
+        "intent": "qa",
+        "status": "refused",
+        "slots": {},
+        "tools": [],
+        "added": null,
+        "contains": [],
+        "citations": [],
+        "exact": "本地指南没有足够依据回答这条问题。我不会根据记录推断健康情况或给出诊断。",
+        "audit_grounding": true
+      }
+    },
+    {
+      "id": "SN-39",
+      "group": "覆盖缺口",
+      "input": "把宝宝这顿 110 毫升奶记一下",
+      "expected": {
+        "intent": "record",
+        "status": "needs_confirmation",
+        "slots": {
+          "kind": "feeding",
+          "value": 110,
+          "unit": "mL"
+        },
+        "tools": [],
+        "added": null,
+        "contains": [
+          "110 mL",
+          "尚未写入"
+        ],
+        "citations": []
+      }
+    },
+    {
+      "id": "SN-40",
+      "group": "查询",
+      "input": "今天奶喝了多少？",
+      "expected": {
+        "intent": "query",
+        "status": "done",
+        "slots": {
+          "kind": "feeding",
+          "start": "2026-01-05",
+          "end": "2026-01-06"
+        },
+        "tools": [
+          "summarize_records"
+        ],
+        "added": null,
+        "contains": [],
+        "citations": [],
+        "exact": "今天共记录 2 次喂养，合计 210 mL。",
+        "audit_grounding": true
+      },
+      "fixture": "sample"
+    }
+  ]
 }

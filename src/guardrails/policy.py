@@ -14,9 +14,11 @@ FEEDING = re.compile(
     r"(?:(?:帮我)?记录[:：]?)?(?:宝宝)?(?:刚刚|刚才|刚)?(?:喝了|喂了)"
     r"(?P<amount>-?[0-9]{1,6})(?:毫升|ml)(?:的)?(?:奶)?"
 )
+# 阶段 4 的口语覆盖：限定已发生的「这顿」和明确记账命令，不做模糊子串匹配。
+FEEDING_INVERTED = re.compile(r"把(?:宝宝)?这顿(?P<amount>-?[0-9]{1,6})(?:毫升|ml)奶记一下")
 QUERY = re.compile(
     r"(?:帮我)?(?:查(?:一下)?)?(?P<window>今天|昨天|最近7天|最近七天)(?:宝宝)?"
-    r"(?:记录了多少奶量|(?:一共|总共)?喝了多少(?:奶|毫升)?|(?:的)?(?:总)?奶量(?:是多少)?)"
+    r"(?:记录了多少奶量|奶喝了多少|(?:一共|总共)?喝了多少(?:奶|毫升)?|(?:的)?(?:总)?奶量(?:是多少)?)"
 )
 QUESTION = re.compile(r"(?:宝宝)?喝奶(太少|太多|不够)怎么办")
 
@@ -29,7 +31,8 @@ def normalize(text: str, *, query: bool = False) -> str:
 
 
 def explicit_amount(text: str) -> int | None:
-    hit = FEEDING.fullmatch(normalize(text))
+    cleaned = normalize(text)
+    hit = FEEDING.fullmatch(cleaned) or FEEDING_INVERTED.fullmatch(cleaned)
     return int(hit["amount"]) if hit else None
 
 

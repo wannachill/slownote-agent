@@ -240,5 +240,5 @@ def compose_reply(state: GraphState) -> GraphState:
 
 
 def emit_run_summary(state: GraphState) -> GraphState:
-    """正式评估账本留到阶段 4。"""
+    """结束标记；span 由运行入口或评估器捕获，涵盖中断与恢复。"""
     return {}

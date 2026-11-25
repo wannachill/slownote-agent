@@ -1,6 +1,11 @@
 """可编译的 LangGraph 拓扑；运行时注入模型与本地工具，不把凭证放入状态。"""
 
+from inspect import signature
 from typing import Literal
+
+from langgraph.runtime import Runtime
+
+from src.observability.ledger import observe_update, span, status_from_result
 
 from langgraph.graph import END, START, StateGraph
 
@@ -37,6 +42,20 @@ def _after_retrieval(state: GraphState) -> Literal["advisor", "refuse"]:
     return "advisor" if state.get("evidence") else "refuse"
 
 
+def _instrument(node):
+    needs_runtime = "runtime" in signature(node).parameters
+
+    def execute(state: GraphState, runtime: Runtime[RuntimeServices]) -> GraphState:
+        with span(node.__name__, "graph") as event:
+            update = node(state, runtime) if needs_runtime else node(state)
+            observe_update(node.__name__, update)
+            if "result" in update:
+                event.status(status_from_result(update["result"]))
+            return update
+
+    return execute
+
+
 def build_graph() -> StateGraph[GraphState]:
     """组装五层接口；在调用方注入 checkpointer，避免导入时创建 SQLite。"""
     graph = StateGraph(GraphState, input_schema=InputState, context_schema=RuntimeServices)
@@ -47,7 +66,7 @@ def build_graph() -> StateGraph[GraphState]:
         nodes.consult_health_advisor, nodes.refuse_without_evidence, nodes.compose_reply,
         nodes.emit_run_summary,
     ):
-        graph.add_node(node.__name__, node)
+        graph.add_node(node.__name__, _instrument(node))
 
     graph.add_edge(START, "accept_input")
     graph.add_edge("accept_input", "load_context")

@@ -36,7 +36,7 @@ def _build_model(stack: ExitStack, offline: bool, settings: dict):
 @contextmanager
 def open_runtime(*, offline: bool, namespace: str = "") -> Iterator[tuple[TextAgent, SQLiteProfileStore]]:
     """默认仅演示数据；测试可以使用独立本地命名空间。"""
-    if namespace and (not namespace.isascii() or not namespace.replace("-", "").isalnum()):
+    if namespace and (not namespace.isascii() or not namespace.replace("-", "").replace("_", "").isalnum()):
         raise ValueError("invalid namespace")
     with ExitStack() as stack:
         settings = {} if offline else dotenv_values(project_path(".env"), interpolate=False)
@@ -49,7 +49,7 @@ def open_runtime(*, offline: bool, namespace: str = "") -> Iterator[tuple[TextAg
         }
         if len(set(files.values())) != len(files) or (not offline and any(p.name.startswith("offline-") for p in files.values())):
             raise ValueError("记录、画像和 checkpoint 文件须分开，且不可复用离线库。")
-        chroma = validate_runtime_path(settings.get("SLOWNOTE_CHROMA_DIR") or f"{prefix}chroma")
+        chroma = validate_runtime_path((settings.get("SLOWNOTE_CHROMA_DIR") if not namespace else None) or f"{prefix}chroma")
         for path in files.values():
             path.parent.mkdir(parents=True, exist_ok=True)
         with open_feeding_tools(files["records"]):

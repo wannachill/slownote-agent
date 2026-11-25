@@ -11,6 +11,7 @@ from langsmith import tracing_context
 from src.graph.services import RuntimeServices
 from src.graph.state import ConfirmationDecision, PendingConfirmation, TurnInput, TurnResult
 from src.graph.workflow import build_graph
+from src.observability.ledger import span, status_from_result
 
 _LOCK = RLock()  # 本地单进程：多个 Streamlit 浏览器会话也不能并发消费同一草稿。
 
@@ -43,6 +44,12 @@ class TextAgent:
         return None
 
     def handle_turn(self, *, thread_id: str, turn: TurnInput) -> TurnResult:
+        with span("handle_turn", "entry") as event:
+            result = self._handle_turn(thread_id=thread_id, turn=turn)
+            event.status(status_from_result(result))
+            return result
+
+    def _handle_turn(self, *, thread_id: str, turn: TurnInput) -> TurnResult:
         with _LOCK, tracing_context(enabled=False):
             pending = self.pending(thread_id=thread_id)
             if pending:
@@ -56,6 +63,12 @@ class TextAgent:
             return state["result"]
 
     def resume_confirmation(self, *, thread_id: str, decision: ConfirmationDecision) -> TurnResult:
+        with span("resume_confirmation", "entry") as event:
+            result = self._resume_confirmation(thread_id=thread_id, decision=decision)
+            event.status(status_from_result(result))
+            return result
+
+    def _resume_confirmation(self, *, thread_id: str, decision: ConfirmationDecision) -> TurnResult:
         with _LOCK, tracing_context(enabled=False):
             pending = self.pending(thread_id=thread_id)
             if pending is None:

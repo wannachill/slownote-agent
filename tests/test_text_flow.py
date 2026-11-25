@@ -77,6 +77,10 @@ class TextFlowTests(unittest.TestCase):
             ("record", 0.99, "宝宝没喝120毫升"), ("record", 0.99, "如果喝了120毫升"),
             ("record", 0.99, "不用记刚喝了120毫升"), ("record", 0.99, "刚喝了120毫升？"),
             ("record", 0.99, "刚喝了120毫升，昨天喝了多少？"), ("record", 0.99, "还是老样子"),
+            ("record", 0.99, "别把宝宝这顿110毫升奶记一下"),
+            ("record", 0.99, "把宝宝这顿110毫升奶记一下？"),
+            ("record", 0.99, "如果把宝宝这顿110毫升奶记一下"),
+            ("record", 0.99, "把宝宝这顿110毫升奶记一下，今天奶喝了多少？"),
         ):
             with self.subTest(text=text):
                 self.model.classify.return_value = {"intent": label, "confidence": score, "source": "llm"}

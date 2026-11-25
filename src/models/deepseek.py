@@ -8,6 +8,7 @@ from openai.types.chat import ChatCompletion, ChatCompletionFunctionToolParam, C
 
 from src.graph.state import IntentDecision
 from src.guardrails.policy import explicit_amount
+from src.observability.ledger import Span, span
 
 
 class ModelResponseError(Exception):
@@ -60,6 +61,10 @@ class DeepSeekTurnModel:
         self._client, self._model = client, model
 
     def _ask(self, text: str, system: str, *, tool: bool) -> ChatCompletionMessage:
+        with span("deepseek_tool_proposal" if tool else "deepseek_json", "model") as event:
+            return self._request(text, system, tool=tool, event=event)
+
+    def _request(self, text: str, system: str, *, tool: bool, event: Span) -> ChatCompletionMessage:
         try:
             args = {
                 "model": self._model, "max_tokens": 256, "temperature": 0,
@@ -72,6 +77,8 @@ class DeepSeekTurnModel:
             )
         except OpenAIError:
             raise ModelResponseError("provider request failed") from None
+        if isinstance(response, ChatCompletion):
+            event.usage(response.usage)
         if not isinstance(response, ChatCompletion) or not response.choices or len(response.choices) != 1:
             raise ModelResponseError("expected one completion")
         choice = response.choices[0]

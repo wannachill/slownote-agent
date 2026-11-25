@@ -1,7 +1,6 @@
 """LangGraph 使用 MCP client 逐次发现本地工具；MCP 不是模型 Function calling。"""
 
 import asyncio
-import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -13,6 +12,7 @@ from mcp import ClientSession, StdioServerParameters, stdio_client
 
 from src.graph.state import ReadRequest, RecordDraft, RecordRow
 from src.guardrails.policy import draft_version
+from src.observability.ledger import span
 
 from .contracts import RecordStats, ToolDescriptor
 from .grants import write_grant
@@ -61,7 +61,7 @@ class LocalMcpReadTools:
 
     def _run(self, scope, name, arguments=None, *, secret=None):
         # SDK is async; graph and Streamlit are synchronous. One short-lived worker per call.
-        with ThreadPoolExecutor(max_workers=1) as pool:
+        with span(name or "discover_read", "mcp"), ThreadPoolExecutor(max_workers=1) as pool:
             return pool.submit(lambda: asyncio.run(self._exchange(scope, name, arguments, secret=secret))).result()
 
     def discover_read(self) -> list[ToolDescriptor]:
