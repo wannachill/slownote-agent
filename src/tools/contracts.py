@@ -23,8 +23,8 @@ class ReadRecordTools(Protocol):
 
 
 class WriteRecordTools(Protocol):
-    def save_record(self, baby_id: str, draft: RecordDraft, *, confirmation_token: str) -> RecordRow:
-        """确认凭据由服务端生成并绑定草稿；校验和幂等落库由服务端负责。"""
+    def save_record(self, baby_id: str, draft: RecordDraft, *, turn_id: str, confirmation_token: str) -> RecordRow:
+        """仅内部调用：确认授权在应用层验证；工具复核草稿版本并幂等落库。"""
         ...
 
 

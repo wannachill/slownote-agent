@@ -2,7 +2,7 @@
 
 AI 产品经理面试作品集：用一句话记录喂养、成长、日记或自定义事件，也能回查近期记录、生成周报，或询问有来源的育儿信息。只做本地演示，不部署、不接小程序和生产数据库。所有演示业务数据都使用合成样本。
 
-**当前：阶段 1，架构骨架。** LangGraph 可编译并输出拓扑；业务节点仍是失败关闭的 stub。没有模型调用、语音转写、业务写入、指南索引或评估结果。Streamlit 入口只显示阶段提示。
+**当前：阶段 2，最小文字闭环。** 命令行可提议喂养记录、校验并回显、等待明确确认、写入本地 SQLite，再只读核对奶量。DeepSeek 可配置，另有不联网的规则演示模式。语音、MCP、周报、RAG、长期画像及评估仍未实现。
 
 ## 五层架构
 
@@ -57,16 +57,16 @@ flowchart TD
 | 9. 评估体系 | 40 条标注覆盖写入、追问、只读、拒答和失败路径。分别测意图准确率、槽位 F1、工具成功率、幻觉率、端到端完成率，核对实际 SQLite 副作用。 | 4 |
 | 10. 可观测性 | 用本地脱敏日志或可选 LangSmith 展示一次调用链；记录耗时、token 与成本。演示不上传真实育儿数据，默认关闭远程 tracing。 | 4 |
 
-## 阶段 1：本地验证
+## 本地运行与验证
 
-Windows x64 / CPython 3.12。`requirements.txt` 精确锁定直接和间接依赖；`requirements.in` 记录直接依赖约束。已创建 `.venv` 的本地工作区可以直接运行后两条命令，不需要 API 密钥。
+Windows x64 / CPython 3.12。`requirements.txt` 精确锁定直接和间接依赖；`requirements.in` 记录直接依赖约束。已创建 `.venv` 的本地工作区可以直接运行离线命令，不需要 API 密钥。
 
 ```powershell
 # 仅在尚未创建虚拟环境时执行前两条（需已安装 Python 3.12）
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 
-# 离线验证：只编译拓扑、输出 Mermaid 并运行骨架测试
+# 离线验证：只编译拓扑、输出 Mermaid 并运行拓扑与文字功能回归测试
 .\.venv\Scripts\python.exe -B -m src.graph
 .\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
 ```
@@ -77,7 +77,36 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m streamlit run app/streamlit_app.py --server.address 127.0.0.1 --browser.gatherUsageStats false
 ```
 
-阶段 2 才需要将 `.env.example` 复制为 `.env` 并配置 DeepSeek。业务 SQLite、checkpoint SQLite 与 Chroma 的默认位置都在 `data/runtime/`；本地数据和密钥不入 Git。DeepSeek 只处理合成演示文本，模型和 ASR 供应商细节在各自阶段接入。本项目不要求录屏或 trace 上传到任何服务。
+### 文字闭环：离线模式（推荐先试）
+
+```powershell
+.\.venv\Scripts\python.exe -B -X utf8 -m app.cli --offline
+```
+
+| 操作 | 输入示例 | 预期行为 |
+| --- | --- | --- |
+| 查基线 | `今天喝了多少奶？` | 返回本地记录数与奶量；空库会明确说明缺少记录 |
+| 提议记录 | `刚喝了 120 毫升` | 回显宝宝、时间、类别和数量；此时没有新增记录 |
+| 取消或更正 | `/取消` 或 `/更正` | 不落库；更正须重新输入整条记录、重新确认 |
+| 确认 | 重输 `刚喝了 120 毫升`，再输入 `/确认` | 写入一条本地记录 |
+| 查结果 | `今天喝了多少奶？` | 较基线增加 1 次、120 mL |
+| 验证失败分支 | `刚喝了 800 毫升` 或 `还是老样子` | 反问而非猜测；不新增 |
+| 退出 | `/退出` | 已确认记录保留；待确认草稿随进程丢弃 |
+
+查询支持今天、昨天、最近 7 个自然日（含今天），默认按 `Asia/Shanghai`，可用 `--timezone Europe/London` 等 IANA 时区覆盖。喂养仅接受明确的“刚喝了/喂了 + 整数毫升”句式（如 `喂了90ml`），以输入时间记录。1–500 mL 是演示的输入范围，不是健康建议。不支持多个意图、补录相对日期、其它记录类型或指南问答。离线模式不模拟真实模型推理，也不读取 `.env`；记录持久化在 `data/runtime/offline-records.sqlite3`。
+
+### 启用 DeepSeek
+
+```powershell
+# 首次才复制。若已有 .env，请直接编辑，不要覆盖它。
+Copy-Item .env.example .env
+# 在 .env 设置自己的 DEEPSEEK_API_KEY 后运行：
+.\.venv\Scripts\python.exe -B -X utf8 -m app.cli
+```
+
+默认用 `deepseek-v4-flash`，请求发往 DeepSeek 官方 OpenAI 兼容端点。只输入合成样本：线上模式会将输入文字发送给 DeepSeek 做分类和提参；不会发送 SQLite 记录、确认草稿或数据库凭证。不需要 LangSmith，远程 tracing 在阶段 2 强制关闭。在线演示库默认 `data/runtime/records.sqlite3`，和离线演示库隔离；所有运行文件和密钥均不提交。
+
+在线模式用 LLM 分类，服务不可用时用完整句式规则兜底；置信度低于 0.75 或分类与规则冲突就反问。记录分支只让模型调用无副作用的 `propose_feeding` 参数契约，服务端核对原话、类型和范围。即使分类靠规则兜底，在线提参失败也不会偷偷转成写入。只有用户在当前会话批准原草稿后，服务端才能触发幂等 SQLite 写入。阶段 2 使用进程内 checkpointer 承接确认中断；持久化 checkpoint 与长期画像留到阶段 3。
 
 ## 演示录屏计划（尚未录制）
 

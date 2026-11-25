@@ -3,15 +3,8 @@
 import unittest
 from datetime import UTC, datetime
 
-from src.graph.state import Evidence, GraphState, TurnInput
+from src.graph.state import Evidence, GraphState
 from src.graph.workflow import _after_confirmation, _after_plan, _after_retrieval, _after_review, build_graph
-
-
-def mock_turn() -> TurnInput:
-    return {
-        "turn_id": "turn-1", "baby_id": "demo-baby", "text": "刚喝了 120 毫升",
-        "source": "text", "received_at": datetime(2026, 1, 5, tzinfo=UTC),
-    }
 
 
 class ScaffoldTests(unittest.TestCase):
@@ -20,10 +13,6 @@ class ScaffoldTests(unittest.TestCase):
         self.assertIn("emit_run_summary", graph.nodes)
         incoming = [edge.source for edge in graph.edges if edge.target == "persist_record"]
         self.assertEqual(incoming, ["confirm_draft"])
-
-    def test_invocation_explicitly_fails_closed_at_first_stub(self) -> None:
-        with self.assertRaisesRegex(NotImplementedError, "accept_input"):
-            build_graph().compile().invoke({"turn": mock_turn()})
 
     def test_missing_plan_clarifies(self) -> None:
         self.assertEqual(_after_plan({}), "clarify")
@@ -36,7 +25,8 @@ class ScaffoldTests(unittest.TestCase):
 
     def test_only_matching_approval_can_reach_write(self) -> None:
         state: GraphState = {
-            "turn": mock_turn(),
+            "turn": {"turn_id": "turn-1", "baby_id": "demo-baby", "text": "刚喝了 120 毫升",
+                     "source": "text", "received_at": datetime(2026, 1, 5, tzinfo=UTC)},
             "pending_confirmation": {
                 "turn_id": "turn-1", "baby_id": "demo-baby", "draft_version": "draft-1", "preview": "120 mL",
             },

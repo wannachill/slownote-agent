@@ -1,10 +1,11 @@
-"""可编译的 LangGraph 拓扑。阶段 1 不注入外部依赖，也不执行真实业务。"""
+"""可编译的 LangGraph 拓扑；运行时注入模型与本地工具，不把凭证放入状态。"""
 
 from typing import Literal
 
 from langgraph.graph import END, START, StateGraph
 
 from . import nodes
+from .services import RuntimeServices
 from .state import GraphState, InputState, Route
 
 
@@ -37,8 +38,8 @@ def _after_retrieval(state: GraphState) -> Literal["advisor", "refuse"]:
 
 
 def build_graph() -> StateGraph[GraphState]:
-    """组装五层接口；未来只在调用方注入 checkpointer，避免导入时创建 SQLite。"""
-    graph = StateGraph(GraphState, input_schema=InputState)
+    """组装五层接口；在调用方注入 checkpointer，避免导入时创建 SQLite。"""
+    graph = StateGraph(GraphState, input_schema=InputState, context_schema=RuntimeServices)
     for node in (
         nodes.accept_input, nodes.load_context, nodes.classify_intent, nodes.plan_route,
         nodes.propose_record, nodes.review_draft, nodes.confirm_draft, nodes.persist_record,

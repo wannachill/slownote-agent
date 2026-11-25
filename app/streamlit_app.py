@@ -4,4 +4,4 @@ import streamlit as st
 
 st.set_page_config(page_title="SlowNote Agent")
 st.title("SlowNote Agent")
-st.info("当前为阶段 1：本地架构骨架。文字闭环将在阶段 2 实现，浏览器录音入口在阶段 3 实现。")
+st.info("当前为阶段 2：文字演示请使用命令行 `python -m app.cli --offline`。Streamlit 交互和浏览器录音入口将在阶段 3 实现。")

@@ -108,6 +108,7 @@ class TurnResult(TypedDict):
     text: str
     evidence: NotRequired[list[Evidence]]
     record_id: NotRequired[str]
+    confirmation: NotRequired[PendingConfirmation]
 
 
 class GraphState(TypedDict, total=False):
