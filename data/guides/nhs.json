@@ -1,0 +1,20 @@
+[
+  {
+    "id": "nhs-first-foods",
+    "title": "NHS · Your baby's first solid foods",
+    "url": "https://www.nhs.uk/baby/weaning-and-feeding/babys-first-solid-foods/",
+    "sections": [
+      {"heading": "When to start introducing solid foods", "queries": ["什么时候添加辅食", "宝宝多大可以开始吃辅食", "几个月开始添加辅食", "什么时候开始固体食物"], "summary": "NHS 一般建议在宝宝约六个月时开始引入固体食物。早产宝宝的开始时间应向保健访视人员或医生咨询。"},
+      {"heading": "Signs your baby is ready for solid foods", "queries": ["宝宝准备好吃辅食的信号", "怎么判断宝宝可以吃辅食了", "开始辅食的准备表现"], "summary": "NHS 列出三项一起出现的准备信号：能保持坐姿和头部稳定、能协调眼手口将食物送入口中，以及能吞咽而不是把食物吐出来。"}
+    ]
+  },
+  {
+    "id": "nhs-bottle",
+    "title": "NHS · Bottle feeding advice",
+    "url": "https://www.nhs.uk/baby/breastfeeding-and-bottle-feeding/bottle-feeding/advice/",
+    "sections": [
+      {"heading": "Throw away unused milk", "queries": ["喝剩的奶还能留到下次吗", "奶瓶里没喝完的奶怎么办", "喝剩的配方奶能留到下一顿吗", "喝剩的奶还能再喂吗"], "summary": "NHS 建议在本次奶瓶喂养结束后倒掉瓶中剩下的配方奶或母乳，并按次准备。"},
+      {"heading": "How to bottle feed your baby", "queries": ["奶瓶喂养要用什么姿势", "用奶瓶喂奶时怎么抱宝宝", "宝宝瓶喂的姿势"], "summary": "NHS 建议奶瓶喂养时抱住宝宝，使宝宝处于半直立姿势并支撑头部；不要把奶瓶支起来让宝宝独自喝奶。"}
+    ]
+  }
+]

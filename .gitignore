@@ -30,3 +30,6 @@ __pycache__/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local design inspection
+.taste-skill/

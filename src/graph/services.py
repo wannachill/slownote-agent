@@ -1,11 +1,12 @@
-"""阶段 2 节点运行依赖；放在 LangGraph Runtime，不写入 checkpoint。"""
-
+"""运行依赖不进入 checkpoint。健康顾问只获得读能力。"""
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Callable, Protocol
 
-from src.graph.state import ReadRequest, RecordRow
+from src.agents.health_advisor import HealthAdvisor
+from src.graph.state import Evidence, ReadRequest, RecordRow
+from src.memory.profile import ProfileStore
 from src.models.deepseek import TurnModel
-from src.tools.contracts import WriteRecordTools
+from src.tools.contracts import ReadRecordTools, WriteRecordTools
 
 
 class FeedingTools(WriteRecordTools, Protocol):
@@ -15,4 +16,10 @@ class FeedingTools(WriteRecordTools, Protocol):
 @dataclass(frozen=True)
 class RuntimeServices:
     model: TurnModel
-    feeding: FeedingTools
+    feeding: FeedingTools | None = None  # stage-2 in-process test fixture
+    read: ReadRecordTools | None = None
+    write: WriteRecordTools | None = None
+    profiles: ProfileStore | None = None
+    search: Callable[[str], list[Evidence]] | None = None
+    advisor: HealthAdvisor | None = None
+    reflect: Callable[[str, str], dict] | None = None

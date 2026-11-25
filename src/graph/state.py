@@ -89,6 +89,7 @@ class Evidence(TypedDict):
     title: str
     locator: str
     excerpt: str
+    url: NotRequired[str]
 
 
 class StageEvent(TypedDict):
@@ -125,6 +126,7 @@ class GraphState(TypedDict, total=False):
     review: DraftReview
     # 能力层
     draft: RecordDraft
+    used_profile_version: str
     read_request: ReadRequest
     records: list[RecordRow]
     # 知识层

@@ -81,6 +81,9 @@ class DeepSeekTurnModel:
             raise ModelResponseError("missing model message")
         return choice.message
 
+    def json_decision(self, system: str, text: str) -> dict[str, object]:
+        return _json_object(self._ask(text, system, tool=False).content)
+
     def classify(self, text: str) -> IntentDecision:
         response = self._ask(text, (
             '只分类，不回答。JSON 例：{"intent":"query","confidence":0.92}。'

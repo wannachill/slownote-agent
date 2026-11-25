@@ -44,7 +44,9 @@ certifi==2026.11.20
     #   langchain-core
     #   requests
 cffi==2.1.1
-    # via cryptography
+    # via
+    #   cryptography
+    #   vosk
 charset-normalizer==3.5.3
     # via requests
 chromadb==1.5.9
@@ -320,6 +322,7 @@ requests==2.34.2
     #   requests-oauthlib
     #   requests-toolbelt
     #   streamlit
+    #   vosk
 requests-oauthlib==2.0.0
     # via kubernetes
 requests-toolbelt==1.0.0
@@ -340,6 +343,8 @@ sniffio==1.3.1
     #   openai
 sqlite-vec==0.1.9
     # via langgraph-checkpoint-sqlite
+srt==3.5.3
+    # via vosk
 sse-starlette==3.7.1
     # via mcp
 starlette==1.10.0
@@ -360,6 +365,7 @@ tqdm==4.70.1
     #   chromadb
     #   huggingface-hub
     #   openai
+    #   vosk
 truststore==0.10.5
     # via
     #   httpcore2
@@ -415,6 +421,8 @@ uvicorn==0.54.0
     #   chromadb
     #   mcp
     #   streamlit
+vosk==0.3.45
+    # via -r requirements.in
 watchdog==7.1.1
     # via streamlit
 watchfiles==1.3.0
@@ -427,6 +435,7 @@ websockets==17.4
     #   langsmith
     #   streamlit
     #   uvicorn
+    #   vosk
 xxhash==4.1.0
     # via
     #   langgraph

@@ -55,19 +55,65 @@ def should_clarify(decision: IntentDecision, *, min_confidence: float) -> bool:
     return decision["intent"] is None or not math.isfinite(score) or not min_confidence <= score <= 1
 
 
+GROWTH = re.compile(r"(?:(?:帮我)?记录[:：]?)?(?:宝宝)?(?P<label>体重|身高)(?P<number>[0-9]{1,3}(?:\.[0-9]{1,2})?)(?P<unit>公斤|千克|kg|厘米|cm)")
+NOTE = re.compile(r"^\s*(?P<label>日记|自定义(?:记录)?)\s*[:：]\s*(?P<note>[^\r\n]{1,200})\s*$")
+OLD_DEFAULT = frozenset({"还是老样子", "喂养还是老样子", "喂奶还是老样子", "这次也按老样子喂奶"})
+WEEKLY = frozenset({"生成周报", "生成喂养周报", "最近7天喂养周报", "最近七天喂养周报"})
+
+
+def explicit_other_draft(turn: TurnInput) -> RecordDraft | None:
+    """固定格式不需要模型猜字：身高、体重与带前缀的原文笔记。"""
+    text = turn["text"]
+    when = turn["received_at"]
+    if hit := GROWTH.fullmatch(normalize(text)):
+        unit = "kg" if hit["unit"] in {"公斤", "千克", "kg"} else "cm"
+        if (hit["label"] == "体重") == (unit == "kg"):
+            return {"kind": "growth", "occurred_at": when, "value": float(hit["number"]), "unit": unit}
+    if hit := NOTE.fullmatch(text):
+        return {"kind": "diary" if hit["label"] == "日记" else "custom", "occurred_at": when, "note": hit["note"].strip()}
+    return None
+
+
+def other_query(text: str) -> str | None:
+    text = normalize(text, query=True)
+    return {"今天的成长记录": "growth", "查今天的成长记录": "growth", "今天的日记": "diary",
+            "查今天的日记": "diary", "今天的自定义记录": "custom", "查今天的自定义记录": "custom"}.get(text)
+
+
 def validate_draft(draft: RecordDraft) -> DraftReview:
-    """仅支持整数 mL 的立即喂养记录。1–500 是 demo 写入护栏，不是医学区间。"""
-    if set(draft) != {"kind", "occurred_at", "value", "unit"} or draft.get("kind") != "feeding" or draft.get("unit") != "mL":
-        return {"status": "reject", "reasons": ["阶段 2 只支持填写整数毫升的单次喂养。"]}
-    time_value = draft["occurred_at"]
-    if not isinstance(time_value, datetime) or time_value.utcoffset() is None:
-        return {"status": "reject", "reasons": ["记录时间须包含时区。"]}
-    amount = draft.get("value")
-    if type(amount) is not int:
-        return {"status": "reject", "reasons": ["请明确提供整数毫升数。"]}
-    if not 1 <= amount <= 500:
-        return {"status": "clarify", "reasons": ["这个数值超出本演示允许的单次记录范围（1–500 mL）。是否说错了数量或单位？未写入。"]}
+    """按类型检查结构、单位与演示数据范围；范围不是医学判断。"""
+    def fail(reason: str, *, rejected: bool = False) -> DraftReview:
+        return {"status": "reject" if rejected else "clarify", "reasons": [reason]}
+
+    when = draft.get("occurred_at")
+    if not isinstance(when, datetime) or when.utcoffset() is None:
+        return fail("记录时间须包含时区。未写入。", rejected=True)
+    kind = draft.get("kind")
+    amount, unit, note = draft.get("value"), draft.get("unit"), draft.get("note")
+    if kind in {"feeding", "growth"}:
+        if set(draft) != {"kind", "occurred_at", "value", "unit"}:
+            return fail("缺少数量或单位。未写入。", rejected=True)
+        if kind == "feeding":
+            if unit != "mL" or type(amount) is not int:
+                return fail("请明确提供整数毫升数。未写入。", rejected=True)
+            if not 1 <= amount <= 500:
+                return fail("这个数值超出本演示允许的单次记录范围（1–500 mL）。是否说错了数量或单位？未写入。")
+        else:
+            max_value = {"kg": 60, "cm": 200}.get(unit)
+            if max_value is None or type(amount) not in {int, float} or not 0 < amount <= max_value:
+                return fail("成长记录数值或单位超出演示范围，请核对。未写入。")
+    elif kind in {"diary", "custom"}:
+        if set(draft) != {"kind", "occurred_at", "note"} or not isinstance(note, str) or not 0 < len(note.strip()) <= 200:
+            return fail("请输入 1–200 字的内容。未写入。")
+    else:
+        return fail("不支持此类记录。未写入。", rejected=True)
     return {"status": "pass", "reasons": []}
+
+
+def draft_label(draft: RecordDraft) -> str:
+    names = {"feeding": "喂养", "growth": "成长", "diary": "日记", "custom": "自定义"}
+    detail = draft.get("note") if "note" in draft else f"{draft['value']:g} {draft['unit']}"
+    return f"{names[draft['kind']]}｜{detail}"
 
 
 def draft_version(baby_id: str, turn_id: str, draft: RecordDraft) -> str:
@@ -83,5 +129,5 @@ def build_preview(turn: TurnInput, draft: RecordDraft) -> PendingConfirmation:
     time_text = draft["occurred_at"].isoformat(sep=" ", timespec="seconds")
     return {
         "turn_id": turn_id, "baby_id": baby_id, "draft_version": draft_version(baby_id, turn_id, draft),
-        "preview": f"宝宝：{baby_id}｜喂养｜{draft['value']} mL｜{time_text}（按本条输入时间）。尚未写入。",
+        "preview": f"宝宝：{baby_id}｜{draft_label(draft)}｜{time_text}（按本条输入时间）。尚未写入。",
     }

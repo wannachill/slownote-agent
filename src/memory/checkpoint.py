@@ -1,11 +1,14 @@
-"""会话中断后恢复原草稿；checkpoint 和实际业务记录是两类本地数据。"""
+"""SQLite checkpoint：进程重启后仍可恢复已回显的同一份草稿。"""
 
-from contextlib import AbstractContextManager
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 
-def open_checkpointer(db_path: Path) -> AbstractContextManager[SqliteSaver]:
-    """由运行入口管理连接生命周期；按 thread_id 隔离，路径限制在 data/runtime。"""
-    raise NotImplementedError("阶段 2 使用内存恢复；阶段 3 接入持久化 SQLite checkpointer")
+@contextmanager
+def open_checkpointer(db_path: Path) -> Iterator[SqliteSaver]:
+    """运行入口限制路径；LangGraph 自有表与业务记录表分开。"""
+    with SqliteSaver.from_conn_string(str(db_path)) as saver:
+        yield saver

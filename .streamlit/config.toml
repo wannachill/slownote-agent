@@ -1,0 +1,14 @@
+[theme]
+primaryColor = "#171717"
+backgroundColor = "#f4f3f1"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#191918"
+font = "sans serif"
+baseRadius = "0.5rem"
+
+[browser]
+gatherUsageStats = false
+
+[server]
+address = "127.0.0.1"
+maxUploadSize = 2

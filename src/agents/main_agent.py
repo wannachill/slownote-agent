@@ -1,9 +1,9 @@
-"""管理一轮输入与确认恢复；阶段 2 不把会话或待确认草稿持久化。"""
+"""同一会话恢复待确认草稿；新一轮先清空已完成的 checkpoint。"""
 
-from threading import Lock
+from threading import RLock
 from typing import Protocol
-from uuid import uuid4
 
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from langsmith import tracing_context
@@ -11,6 +11,8 @@ from langsmith import tracing_context
 from src.graph.services import RuntimeServices
 from src.graph.state import ConfirmationDecision, PendingConfirmation, TurnInput, TurnResult
 from src.graph.workflow import build_graph
+
+_LOCK = RLock()  # 本地单进程：多个 Streamlit 浏览器会话也不能并发消费同一草稿。
 
 
 class MainAgent(Protocol):
@@ -23,44 +25,43 @@ def _waiting(pending: PendingConfirmation) -> TurnResult:
 
 
 class TextAgent:
-    """每条新输入使用独立 checkpoint，防止上轮草稿或确认遗留到本轮。"""
-
-    def __init__(self, services: RuntimeServices) -> None:
+    def __init__(self, services: RuntimeServices, *, saver: BaseCheckpointSaver | None = None) -> None:
         self._services = services
-        self._saver = InMemorySaver()
+        self._saver = saver if saver is not None else InMemorySaver()
         self._graph = build_graph().compile(checkpointer=self._saver)
-        self._pending: dict[str, tuple[str, PendingConfirmation]] = {}
-        self._lock = Lock()  # 本地单进程；同一待确认草稿不能同时被批准两次。
+
+    @staticmethod
+    def _config(thread_id: str):
+        return {"configurable": {"thread_id": thread_id}}
+
+    def pending(self, *, thread_id: str) -> PendingConfirmation | None:
+        with _LOCK, tracing_context(enabled=False):
+            snapshot = self._graph.get_state(self._config(thread_id))
+            for task in snapshot.tasks:
+                if task.name == "confirm_draft" and task.interrupts:
+                    return dict(task.interrupts[0].value)
+        return None
 
     def handle_turn(self, *, thread_id: str, turn: TurnInput) -> TurnResult:
-        with self._lock, tracing_context(enabled=False):
-            if thread_id in self._pending:
-                return _waiting(self._pending[thread_id][1])
-            checkpoint_id = uuid4().hex
-            try:
-                state = self._graph.invoke({"turn": turn}, {"configurable": {"thread_id": checkpoint_id}}, context=self._services)
-                if state.get("__interrupt__"):
-                    pending: PendingConfirmation = state["__interrupt__"][0].value
-                    self._pending[thread_id] = (checkpoint_id, dict(pending))
-                    return _waiting(pending)
-                return state["result"]
-            finally:
-                if thread_id not in self._pending:
-                    self._saver.delete_thread(checkpoint_id)
+        with _LOCK, tracing_context(enabled=False):
+            pending = self.pending(thread_id=thread_id)
+            if pending:
+                return _waiting(pending)
+            # 一个会话仅保留等待确认的短期状态，不把上轮草稿混入这一轮。
+            self._saver.delete_thread(thread_id)
+            state = self._graph.invoke({"turn": turn}, self._config(thread_id), context=self._services)
+            if state.get("__interrupt__"):
+                return _waiting(state["__interrupt__"][0].value)
+            self._saver.delete_thread(thread_id)
+            return state["result"]
 
     def resume_confirmation(self, *, thread_id: str, decision: ConfirmationDecision) -> TurnResult:
-        with self._lock, tracing_context(enabled=False):
-            saved = self._pending.get(thread_id)
-            if saved is None:
+        with _LOCK, tracing_context(enabled=False):
+            pending = self.pending(thread_id=thread_id)
+            if pending is None:
                 return {"status": "needs_clarification", "text": "当前会话没有待确认草稿，未写入。"}
-            checkpoint_id, pending = saved
             if set(decision) != {"action", "draft_version"} or decision["action"] not in ("approve", "revise", "cancel") or decision["draft_version"] != pending["draft_version"]:
                 return _waiting(pending)
-            try:
-                state = self._graph.invoke(
-                    Command(resume=dict(decision)), {"configurable": {"thread_id": checkpoint_id}}, context=self._services,
-                )
-                return state["result"]
-            finally:
-                self._pending.pop(thread_id)
-                self._saver.delete_thread(checkpoint_id)
+            state = self._graph.invoke(Command(resume=dict(decision)), self._config(thread_id), context=self._services)
+            self._saver.delete_thread(thread_id)
+            return state["result"]

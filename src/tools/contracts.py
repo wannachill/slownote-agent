@@ -1,6 +1,6 @@
 """受限业务操作与 MCP 发现接口。查询权限和写入权限分开注入。"""
 
-from typing import Literal, Protocol, TypedDict
+from typing import Protocol, TypedDict
 
 from src.graph.state import ReadRequest, RecordDraft, RecordRow
 
@@ -32,13 +32,3 @@ class ToolDescriptor(TypedDict):
     name: str
     description: str
     input_schema: dict[str, object]
-
-
-class ToolDiscovery(Protocol):
-    async def discover(self, *, scope: Literal["read", "write"]) -> list[ToolDescriptor]:
-        """MCP client 动态发现后按本地白名单过滤；发现不等于获得权限。"""
-        ...
-
-    async def call(self, name: str, arguments: dict[str, object]) -> dict[str, object]:
-        """仅执行当前 client 有权调用的工具；server 仍独立校验。"""
-        ...
