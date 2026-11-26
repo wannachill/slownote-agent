@@ -104,6 +104,18 @@ class SQLiteFeedingTools:
             }} for record_id, timestamp, amount in rows
         ]
 
+    def delete_record(self, record_id: str) -> bool:
+        """撤销：仅按精确 record_id 删除，不接受自然语言或模糊条件。
+
+        调用方（审计层）负责先定位条目并确认，这里只做确定性删除。
+        """
+        if not record_id:
+            return False
+        with self._db:
+            a = self._db.execute("DELETE FROM feeding_records WHERE record_id=?", (record_id,)).rowcount
+            b = self._db.execute("DELETE FROM other_records WHERE record_id=?", (record_id,)).rowcount
+        return (a + b) > 0
+
     def summarize_records(self, baby_id: str, request: ReadRequest) -> RecordStats:
         """只累计喂养量；体重和身高没有可解释的合计。"""
         rows = self.list_records(baby_id, request)

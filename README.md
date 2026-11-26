@@ -4,6 +4,29 @@ AI 产品经理面试作品集：用一句话记录喂养、成长、日记或�
 
 **阶段 4 已交付：** 四类记录、周报、指南问答和浏览器录音可在本地演示；附 40 条合成标注、离线对照结果、脱敏 trace、成本延迟账本和面试稿。
 
+**阶段 5（自主 Agent + 完整 RAG）已交付：** 在原确定性图之上新增 `harness/`（自主 agent loop）与 `rag/`（独立 RAG 子系统）。模型在运行时自主选择工具、多轮循环，不再由硬编码 if-else 决定路径；RAG 覆盖切片 → 向量化 → BM25+向量 RRF 粗排 → Cross-Encoder 精排 → 带出处召回，并兼容 LLM Wiki 的三层知识思想。写入采用「自主执行 + 可撤销审计」。原 `src/graph` 保留为确定性安全执行层。
+
+## 自主 Agent 与完整 RAG（阶段 5）
+
+两套引擎并存，职责不同：
+
+| 引擎 | 定位 | 入口 |
+| --- | --- | --- |
+| `harness/` 自主 agent | 模型在运行时自主选工具、多轮循环；控制流不写死 | `app/agent_cli.py`、`harness/agent.py` |
+| `src/graph` 确定性图 | 带确认回显的安全执行层；旧版 40 条评估基于它 | `app/cli.py`、`src/graph/workflow.py` |
+| `rag/` 独立检索子系统 | 切片→向量→混合粗排→精排→知识召唤 | `rag/invoke.py` |
+
+启动自主 agent（离线零密钥即可演示工具循环）：
+
+```bash
+.\.venv\Scripts\python.exe -B -X utf8 -m app.agent_cli --offline
+# 有 .env 配 DEEPSEEK_API_KEY 时可去掉 --offline 走真实模型
+```
+
+演示话术：`刚喝了120毫升` → agent 自主调 `propose_record` 出草稿 → `确认` → 自主调 `commit_record` 落库并记审计 → `今天喝了多少奶` → 自主调 `query_records` → `撤销` → 自主调 `undo_last` 回滚。每一步打印轮次与工具名，直观展示「模型决策、harness 执行」。
+
+RAG 可插拔后端（面试讲取舍）：默认 `hash-512` + `lexical-coverage` 零依赖开箱即跑；装 `FlagEmbedding` 并下载权重后自动升级为 `BGE-M3` 向量 + `bge-reranker-v2-m3` 精排。8GB 显存可跑但不要与生成模型同时驻留。
+
 ## 五层架构
 
 | 分层 | 职责 | 代码入口 |
