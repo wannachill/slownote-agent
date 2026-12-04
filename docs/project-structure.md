@@ -146,6 +146,7 @@ slownote-agent/
 | [面试评分卡](interview-scorecard.md) | 指标分母对照、RuleClient/mock/live 边界、"不能说"红线 |
 | [Harness 覆盖对照](harness-coverage.md) | 六层架构、前馈/反馈、厚薄取舍逐项对照与缺口 |
 | [审查问题闭环表](review-closure.md) | 每个审查问题 → 修复文件 → 证明测试 → 当前状态（原始诊断结论已整合于此） |
+| [工程踩坑录](pitfalls.md) | 按主题归档踩过的坑：现象 → 根因 → 处理 → 现在谁在守；含未修项与协作流程坑 |
 | [旧 Graph 评估](eval-results.md) | `src.evals.run` 的 40 条（独立分母） |
 | [harness 评估](harness-eval-results.md) | `src.evals.harness_run` 的 40 条（独立分母） |
 | [离线 CLI 演示脚本](demo-script.md) | 面试现场六步演示、话术、异常处置 |

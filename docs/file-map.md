@@ -178,6 +178,7 @@ docs/
 ├── interview-scorecard.md     # 评分卡：指标分母、RuleClient/mock/live 边界、禁止话术
 ├── harness-coverage.md        # 六层架构逐项对照与缺口清单
 ├── review-closure.md          # 审查问题 → 修复文件 → 证明测试 → 状态
+├── pitfalls.md                # 工程踩坑录：现象/根因/处理/谁在守，含未修项
 ├── eval-results.md            # 旧 Graph 40 条结果
 ├── harness-eval-results.md    # harness 40 条结果
 ├── demo-script.md             # 现场六步演示话术与异常处置

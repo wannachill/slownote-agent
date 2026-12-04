@@ -180,7 +180,7 @@ $trace.spans | Format-Table id, parent, layer, name, status, duration_ms
 
 ## 演示录屏计划（尚未录制）
 
-演示资产：[模块索引（面试导航）](docs/modules/README.md) · [文件地图（逐文件说明）](docs/file-map.md) · [离线 CLI 面试脚本](docs/demo-script.md) · [实际运行证据](docs/demo-evidence-20261126.md) · [录屏前 PowerShell 自检](scripts/verify_interview_demo.ps1) · [面试评分卡](docs/interview-scorecard.md) · [审查闭环表](docs/review-closure.md) · [Harness 覆盖对照](docs/harness-coverage.md) · [项目结构与导航](docs/project-structure.md) · [RAG 可视化说明](docs/rag-lab.md)。
+演示资产：[模块索引（面试导航）](docs/modules/README.md) · [文件地图（逐文件说明）](docs/file-map.md) · [工程踩坑录](docs/pitfalls.md) · [离线 CLI 面试脚本](docs/demo-script.md) · [实际运行证据](docs/demo-evidence-20261126.md) · [录屏前 PowerShell 自检](scripts/verify_interview_demo.ps1) · [面试评分卡](docs/interview-scorecard.md) · [审查闭环表](docs/review-closure.md) · [Harness 覆盖对照](docs/harness-coverage.md) · [项目结构与导航](docs/project-structure.md) · [RAG 可视化说明](docs/rag-lab.md)。
 
 1. 输入「刚喝了 120 毫升」，展示结构化草稿和确认回显；先取消并验证没有新增，再提交并查到新记录。
 2. 用「还是老样子」对比有已确认默认值与无默认值时的行为；再演示异常值被拦住。
