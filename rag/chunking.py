@@ -8,6 +8,7 @@
 import hashlib
 import json
 import re
+from bisect import bisect_right
 from pathlib import Path
 
 from .types import Chunk
@@ -20,36 +21,33 @@ _HEADING = re.compile(r"^(#{1,4})\s+(.+)$")
 
 
 def _stable_id(*parts: str) -> str:
-    return hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()[:24]
 
 
 def _split_long(text: str, max_chars: int = MAX_CHARS, overlap: int = OVERLAP_CHARS) -> list[str]:
-    """按句子优先、字符兜底切分，保留重叠。"""
+    """优先在窗口后半的句末切分；超长单句也严格封顶并保留重叠。"""
+    if max_chars < MIN_CHARS or overlap < 0:
+        raise ValueError("invalid chunk window")
+    overlap = min(overlap, max_chars // 3)
     if len(text) <= max_chars:
-        return [text]
-    sentences = re.split(r"(?<=[。！？.!?])", text)
+        return [text] if len(text) >= MIN_CHARS else []
+    ends = [m.end() for m in re.finditer(r"[。！？.!?]", text)]
     pieces: list[str] = []
-    buf = ""
-    for sentence in sentences:
-        if not sentence:
-            continue
-        if len(buf) + len(sentence) <= max_chars:
-            buf += sentence
-            continue
-        if buf:
-            pieces.append(buf)
-            tail = buf[-overlap:] if overlap else ""
-            buf = tail + sentence
-        else:
-            # 单句超过上限：硬切但保留重叠
-            start = 0
-            while start < len(sentence):
-                pieces.append(sentence[start:start + max_chars])
-                start += max_chars - overlap
-            buf = ""
-    if buf.strip():
-        pieces.append(buf)
-    return [p.strip() for p in pieces if len(p.strip()) >= MIN_CHARS]
+    start = 0
+    while start < len(text):
+        limit = min(start + max_chars, len(text))
+        # 不能切得太早，否则重叠窗口可能卡在同一个句末。
+        before_limit = bisect_right(ends, limit) - 1
+        end = limit
+        if limit < len(text) and before_limit >= 0 and ends[before_limit] > start + max_chars // 2:
+            end = ends[before_limit]
+        piece = text[start:end].strip()
+        if len(piece) >= MIN_CHARS:
+            pieces.append(piece)
+        if end == len(text):
+            break
+        start = end - overlap
+    return pieces
 
 
 def chunk_text(
@@ -62,30 +60,32 @@ def chunk_text(
     kind: str = "raw",
     keywords: tuple[str, ...] = (),
     max_chars: int = MAX_CHARS,
+    section_index: int = 0,
 ) -> list[Chunk]:
     """把带标题的文本切成 Chunk；每段继承来源元数据。"""
     out: list[Chunk] = []
     for i, piece in enumerate(_split_long(text.strip(), max_chars)):
         out.append(Chunk(
-            chunk_id=_stable_id(source_id, heading, str(i), piece[:40]),
+            chunk_id=_stable_id(source_id, heading, str(section_index), str(i), piece),
             source_id=source_id,
             title=title,
             heading=heading,
             text=piece,
             url=url,
             kind=kind,
+            section_index=section_index,
             keywords=keywords,
         ))
     return out
 
 
 def chunk_document(doc: dict, *, kind: str = "raw") -> list[Chunk]:
-    """切分一个指南文档（含 sections）。兼容 llm_wiki 风格的编译产物。"""
+    """切分一个指南文档（含 sections）。兼容外部导入的 Markdown 转 JSON 结构。"""
     source_id = doc["id"]
     title = doc["title"]
     url = doc.get("url", "")
     out: list[Chunk] = []
-    for section in doc.get("sections", []):
+    for section_index, section in enumerate(doc.get("sections", [])):
         queries = tuple(section.get("queries", []))
         out.extend(chunk_text(
             section["summary"],
@@ -95,6 +95,7 @@ def chunk_document(doc: dict, *, kind: str = "raw") -> list[Chunk]:
             url=url,
             kind=kind,
             keywords=queries,
+            section_index=section_index,
         ))
     return out
 

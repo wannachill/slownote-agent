@@ -90,6 +90,7 @@ class Evidence(TypedDict):
     locator: str
     excerpt: str
     url: NotRequired[str]
+    chunk_id: NotRequired[str]
 
 
 class StageEvent(TypedDict):
@@ -109,6 +110,7 @@ class TurnResult(TypedDict):
     text: str
     evidence: NotRequired[list[Evidence]]
     record_id: NotRequired[str]
+    guide_status: NotRequired[Literal["grounded", "no_evidence", "unavailable"]]
     confirmation: NotRequired[PendingConfirmation]
 
 

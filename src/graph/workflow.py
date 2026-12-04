@@ -38,7 +38,9 @@ def _after_confirmation(state: GraphState) -> Literal["write", "reply"]:
     return "reply"
 
 
-def _after_retrieval(state: GraphState) -> Literal["advisor", "refuse"]:
+def _after_retrieval(state: GraphState) -> Literal["advisor", "refuse", "reply"]:
+    if "result" in state:
+        return "reply"
     return "advisor" if state.get("evidence") else "refuse"
 
 
@@ -85,7 +87,7 @@ def build_graph() -> StateGraph[GraphState]:
         "write": "persist_record", "reply": "compose_reply",
     })
     graph.add_conditional_edges("retrieve_guidance", _after_retrieval, {
-        "advisor": "consult_health_advisor", "refuse": "refuse_without_evidence",
+        "advisor": "consult_health_advisor", "refuse": "refuse_without_evidence", "reply": "compose_reply",
     })
     for node_name in (
         "persist_record", "query_records", "generate_weekly_report",

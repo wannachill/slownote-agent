@@ -1,188 +1,171 @@
-"""自主 Agent Loop：模型决定调用哪些工具、传什么参数、何时停止。
+"""模型选择查询或提案；独立的宿主状态机处理用户批准、取消与撤销。"""
 
-与工作流的核心区别（面试必讲）：
-- 工作流：plan_route 用 if-else 写死「查询→query_records」「问答→rag」。
-- Agent：把工具清单交给模型，模型在每一轮自主决定 next action；
-  harness 只负责执行工具、回填结果、限制轮次，不预设路径。
-
-多轮循环：model(thought + tool_calls) → execute tools → append results → model 再决策，
-直到模型给出最终回答或达到 max_turns（防死循环烧 token）。
-
-安全边界：
-- commit_record 不出现在首轮工具清单，只有 propose_record 产生草稿后才暴露；
-- 每次写入记审计、可撤销；
-- 模型输出的工具参数一律经 registry 校验，异常不落到业务层。
-"""
-
+import hmac
 import json
-import json as _json
-from dataclasses import dataclass, field
-from typing import Any, Protocol
+import logging
+import re
+import unicodedata
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
+from threading import RLock
+from typing import Any, Callable, Mapping, Protocol, Sequence
+from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from openai import OpenAI
 
-from .audit import AuditLog
-from .tools import ToolRegistry, ToolResult
+from context import (KEEP_OBSERVATIONS, Budget, BudgetExceeded, CompressionStore, TurnLog, assemble,
+                     clip_payload, mask_observations)
 
-SYSTEM_PROMPT = """你是育儿记录助手。你可以自主决定使用工具来完成用户请求：
-- 用户想记录喂养/成长/日记/自定义 → 先调 propose_record 生成草稿，展示预览，等用户说「确认/好/记下」再调 commit_record 落库。
-- 用户问最近吃奶/长高情况 → 调 query_records 取真实数据统计；没有记录时说明「没有记录不代表没有喂养」。
-- 用户问育儿知识 → 调 retrieve_guide，必须基于返回证据作答并标出处；没有证据就明确拒答，不要用常识补。
-- 用户要周报 → 调 weekly_report。
-- 用户要撤销/撤回 → 用 undo_last。
-规则：不要臆造工具结果里没有的数字；不要在没有用户确认时调用 commit_record；
-一次可以调用多个只读工具；得到足够信息后直接给出简洁中文回答，不要继续调工具。"""
+from src.graph.state import BabyProfile, RecordDraft
+from src.guardrails.policy import (
+    OLD_DEFAULT, WEEKLY, draft_label, draft_version, explicit_amount, explicit_other_draft, normalize, read_window,
+    validate_draft,
+)
+from src.memory.profile import ProfileStore
+from src.observability.ledger import HARNESS_TOOLS, Span, decision_round, span, status_from_result
+
+from .fast_route import MIN_CONFIDENCE, MIN_PROBABILITY, GuideRouter, approved_question
+from .memory import CheckpointConflict, DraftCheckpoint, PendingDraft
+from .tool_scope import scope_for
+from .tools import MODEL_KINDS, ToolContext, ToolKind, ToolRegistry, ToolResult
+
+LOGGER = logging.getLogger(__name__)
+SHANGHAI = ZoneInfo('Asia/Shanghai')
+# 不在这里列举工具名：模型本轮看到的工具是路由给的子集（harness/tool_scope.py），
+# system 里写死四个名字会和窄视图自相矛盾——模型会去调它看不见的工具。
+SYSTEM_PROMPT = ('你是本地育儿记录助手。查询记录、生成周报、提出草稿、检索育儿知识各有对应工具；'
+                 '育儿知识必须有本地指南依据，无依据不答。不要猜记录数值或单位。'
+                 '不能批准、写入或撤销，也不能替工具宣称成功。')
+
+# 反馈闭环：仅「模型参数可修正」的失败回灌给模型一次机会。
+# 基础设施故障（tool_failed / guides_unavailable）、权限、确认、无证据等终态不重试。
+# 回灌只带固定错误码与固定文案，绝不回灌业务值、原话、异常正文或身份。
+MAX_RETRIES = 1
+RETRYABLE_CODES = frozenset({'invalid_arguments', 'draft_mismatch'})
+_RETRY_HINT = {
+    'invalid_arguments': '工具参数未通过校验，请检查必填项、类型和枚举后重试。',
+    'draft_mismatch': '草稿与原话核对不一致，请仅使用原话中的数量和单位重试。',
+}
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    name: str
+    arguments: dict[str, Any]
+    id: str
+
+
+@dataclass(frozen=True)
+class Decision:
+    text: str = ''
+    calls: tuple[ToolCall, ...] = ()
 
 
 class LLMClient(Protocol):
-    def decide(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]: ...
+    def decide(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> Decision: ...
+
+
+def _unique_object(items: list[tuple[str, Any]]) -> dict:
+    result: dict = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError('duplicate tool argument')
+        result[key] = value
+    return result
+
+
+def _reject_constant(_value: str) -> None:
+    raise ValueError('non-JSON numeric constant')
 
 
 class OpenAIClient:
-    """OpenAI 兼容接口（DeepSeek）；把 tool_calls 解析成统一结构。"""
+    """OpenAI 兼容适配器；协议异常不降级成空参数，供应商专属选项不默认发送。"""
+
+    retry_on_tool_error = True
 
     def __init__(self, client: OpenAI, model: str) -> None:
         self.client, self.model = client, model
 
-    def decide(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
-        response = self.client.chat.completions.create(
-            model=self.model,
-            messages=messages,
-            tools=tools if tools else None,   # type: ignore[arg-type]
-            tool_choice="auto" if tools else None,  # type: ignore[arg-type]
-            temperature=0,
-            max_tokens=512,
-            extra_body={"thinking": {"type": "disabled"}},
-        )
+    def decide(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> Decision:
+        options = {'tools': tools, 'tool_choice': 'auto'} if tools else {}
+        # Only an SDK request counts toward model usage; protocol validation stays in the enclosing decision span.
+        with span('harness_completion', 'model') as request:
+            response = self.client.chat.completions.create(model=self.model, messages=messages, temperature=0,
+                                                           max_tokens=512, **options)
+            request.usage(response.usage)
+        if len(response.choices) != 1:
+            raise ValueError('expected one model choice')
         choice = response.choices[0]
+        if choice.finish_reason not in {'stop', 'tool_calls'}:
+            raise ValueError('unexpected completion status')
         msg = choice.message
         calls = []
+        seen = set()
         for call in msg.tool_calls or []:
-            try:
-                args = json.loads(call.function.arguments or "{}")
-            except json.JSONDecodeError:
-                args = {}
-            calls.append({"name": call.function.name, "arguments": args, "id": call.id})
-        return {
-            "text": msg.content or "",
-            "tool_calls": calls,
-            "finish_reason": choice.finish_reason,
-            "usage": getattr(response, "usage", None),
-        }
+            if call.type != 'function' or not call.id or call.id in seen or not call.function.name:
+                raise ValueError('invalid function call')
+            args = json.loads(call.function.arguments, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+            if not isinstance(args, dict):
+                raise ValueError('tool arguments must be a JSON object')
+            seen.add(call.id)
+            calls.append(ToolCall(call.function.name, args, call.id))
+        if bool(calls) != (choice.finish_reason == 'tool_calls'):
+            raise ValueError('inconsistent tool call status')
+        return Decision(msg.content or '', tuple(calls))
+
+
+# 控制命令由宿主入口发起，不携带事实；`更正：120ml` 不在集合里，它带新事实。
+CONTROL_COMMANDS = frozenset({'确认', '/确认', '取消', '/取消', '更正', '/更正', '撤销', '/撤销', '/草稿'})
+
+
+def is_control(text: str) -> bool:
+    """这句话是否只是控制命令。入口据此决定要不要记进会话历史。"""
+    return unicodedata.normalize('NFKC', text).strip().rstrip('。!').strip() in CONTROL_COMMANDS
+
+
+def explicit_proposal(text: str, now: datetime) -> dict | None:
+    """围绕明确的整句话术核对提案，不把未知句子一律写成自定义。"""
+    # 单独接受这一种整句语序，不让去前缀后的「喝奶 + 数字」泛化为提案。
+    if hit := re.fullmatch(r'记录一下喝奶(?P<amount>-?[0-9]{1,6})(?:毫升|ml)', normalize(text)):
+        return {'kind': 'feeding', 'value': int(hit['amount']), 'unit': 'mL'}
+    clean = re.sub(r'^\s*(?:帮我\s*)?(?:记一下|记录一下)\s*[:：]?\s*', '', text, count=1)
+    if (amount := explicit_amount(clean)) is not None:
+        return {'kind': 'feeding', 'value': amount, 'unit': 'mL'}
+    other = explicit_other_draft({'text': clean, 'received_at': now, 'baby_id': '', 'turn_id': '', 'source': 'text'})
+    return {key: val for key, val in other.items() if key != 'occurred_at'} if other else None
 
 
 class RuleClient:
-    """离线演示：不用模型，按关键词选工具，保证无 key 也能跑通真实 loop。
+    """确定性离线替身：演示工具循环，不是 LLM，也不持有草稿或审批权。"""
 
-    明确不冒充 LLM：它是确定性替身，用于演示 harness 机制与离线回归。
-    """
+    # 规则替身不会产生参数类失败；保留直接失败语义，不参与「模型看报错自我修正」。
+    retry_on_tool_error = False
 
-    CONFIRM = ("确认", "确定", "记下", "批准", "好的", "好", "yes", "ok")
-
-    def __init__(self) -> None:
-        self._last_draft_version: str | None = None
-
-    def decide(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
-        user_text = ""
-        for m in reversed(messages):
-            if m.get("role") == "user":
-                user_text = str(m.get("content") or "")
-                break
-        tool_msgs = [m for m in messages if m.get("role") == "tool"]
-        available = {t["function"]["name"] for t in tools}
-
-        # 记录上一轮草稿版本：跨 run 记忆，使「确认」能单独成句
-        for msg in tool_msgs:
-            content = str(msg.get("content") or "")
-            if "draft_version" in content:
-                try:
-                    self._last_draft_version = str(_json.loads(content).get("draft_version") or "")
-                except Exception:
-                    pass
-
-        # 已有工具结果：根据工具类型决定收尾文案或继续调用 commit
-        if tool_msgs:
-            last = tool_msgs[-1]
-            content = str(last.get("content") or "")
-            if "draft_version" in content and any(w in user_text for w in self.CONFIRM):
-                # 用户已确认且拿到草稿版本 → 继续提交（真正体现多轮 loop）
-                import json as _json
-                try:
-                    data = _json.loads(content)
-                    version = data.get("draft_version")
-                except Exception:
-                    version = None
-                if version and "commit_record" in available:
-                    return {"text": "", "tool_calls": [{
-                        "name": "commit_record", "id": "rule-commit",
-                        "arguments": {"draft_version": version, "baby_id": "default"},
-                    }], "finish_reason": "tool_calls", "usage": None}
-            # 否则把工具结果整理成回答并结束
-            return {"text": self._summarize(content), "tool_calls": [], "finish_reason": "stop", "usage": None}
-
-        # 从 harness 注入的 system 上下文读取待确认草稿版本
-        for msg in messages:
-            if msg.get("role") == "system" and "draft_version=" in str(msg.get("content") or ""):
-                self._last_draft_version = str(msg["content"]).split("draft_version=", 1)[1].strip()
-
-        # 首轮：按意图选工具
-        if any(w in user_text for w in self.CONFIRM) and self._last_draft_version and "commit_record" in available:
-            name, args = "commit_record", {"draft_version": self._last_draft_version}
-        elif any(w in user_text for w in ("撤销", "撤回", "undo")):
-            name, args = "undo_last", {}
-        elif any(w in user_text for w in ("周报", "一周", "七天")):
-            name, args = "weekly_report", {"days": 7}
-        elif any(w in user_text for w in ("怎么", "指南", "辅食", "多大", "能不能")):
-            name, args = "retrieve_guide", {"question": user_text}
-        elif any(w in user_text for w in ("多少", "几次", "查", "记录")):
-            name, args = "query_records", {"query": user_text, "days": 1}
+    def decide(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> Decision:
+        if messages[-1]['role'] == 'tool':
+            return Decision(json.loads(messages[-1]['content'])['content'])
+        text = messages[-1]['content']
+        if proposal := explicit_proposal(text, datetime.now(SHANGHAI)):
+            name, args = 'propose_record', proposal
+        elif normalize(text, query=True) in WEEKLY:
+            name, args = 'weekly_report', {}
+        elif read_window(text):
+            name, args = 'query_records', {'query': text}
+        elif any(word in text for word in ('辅食', '奶瓶', '指南', '怎么', '能不能', '吗', '天气', '?', '？')):
+            name, args = 'retrieve_guide', {'question': text}
         else:
-            import re as _re
-            m = _re.search(r"(\d+(?:\.\d+)?)\s*(毫升|ml|公斤|kg|厘米|cm)", user_text, _re.I)
-            if m:
-                raw = m.group(1)
-                unit = {"毫升": "mL", "ml": "mL", "公斤": "kg", "千克": "kg", "kg": "kg", "厘米": "cm", "cm": "cm"}[m.group(2).lower()]
-                kind = "growth" if unit in ("kg", "cm") else "feeding"
-                # feeding 要求整数毫升；成长测量允许小数
-                value: int | float = int(raw) if kind == "feeding" else float(raw)
-                args: dict[str, Any] = {"kind": kind, "value": value, "unit": unit}
-            else:
-                import re as _re2
-                note = _re2.sub(r"^(日记|自定义记录?)\s*[:：]?\s*", "", user_text)
-                kind = "diary" if user_text.startswith("日记") else "custom"
-                args = {"kind": kind, "note": note}
-            name = "propose_record"
-        if name not in available:
-            return {"text": "当前没有可用工具处理这个请求。", "tool_calls": [], "finish_reason": "stop", "usage": None}
-        return {"text": "", "tool_calls": [{"name": name, "arguments": args, "id": "rule-1"}],
-                "finish_reason": "tool_calls", "usage": None}
-
-    @staticmethod
-    def _summarize(content: str) -> str:
-        """把工具 JSON 结果转成简洁中文，避免把原始 JSON 直接给用户。"""
-        import json as _json
-        try:
-            data = _json.loads(content)
-        except Exception:
-            return content[:400]
-        if "evidence" in data and data["evidence"]:
-            items = data["evidence"]
-            lines = [f"[{i}] {e.get('locator','')}：{e.get('excerpt','')}" for i, e in enumerate(items, 1)]
-            return "\n".join(lines) + "\n\n仅为一般指南信息，不作个体化健康判断。"
-        if data.get("content"):
-            return str(data["content"])
-        return content[:400]
+            return Decision('请明确记录类型、数量和单位，或提出一个清楚的问题。未写入。')
+        if name not in {tool['function']['name'] for tool in tools}:
+            return Decision('当前没有可用工具处理这个请求。')
+        return Decision(calls=(ToolCall(name, args, 'rule-1'),))
 
 
-@dataclass
+@dataclass(frozen=True)
 class AgentStep:
-    """一轮决策的可观测记录；只含工具名与状态，不含宝宝原文。"""
-
     turn: int
-    thought: str
-    tool_calls: list[str]
-    tool_results: list[str]
-    finish_reason: str | None
+    tool_calls: tuple[str, ...]
+    tool_results: tuple[str, ...]  # 固定状态码，不保留模型正文、工具参数和业务值。
 
 
 @dataclass
@@ -190,85 +173,425 @@ class AgentResult:
     text: str
     steps: list[AgentStep] = field(default_factory=list)
     error: str | None = None
+    status: str = 'done'
+    draft_version: str | None = None
+    evidence: list[dict] = field(default_factory=list)
 
 
 class AutonomousAgent:
-    """通用 ReAct harness：模型自主选工具，多轮执行直到收敛。"""
-
     MAX_TURNS = 6
+    DRAFT_TTL = timedelta(minutes=15)
 
-    def __init__(self, *, llm: LLMClient, registry: ToolRegistry, audit: AuditLog) -> None:
-        self.llm, self.registry, self.audit = llm, registry, audit
-        # 跨 run 保留待确认草稿：用户可能隔一轮才说「确认」
-        self.pending_draft: str | None = None
+    def __init__(self, *, llm: LLMClient, registry: ToolRegistry, clock: Callable[[], datetime],
+                 can_undo: Callable[[str], bool], checkpoint: DraftCheckpoint | None = None,
+                 profiles: ProfileStore | None = None, guide_router: GuideRouter | None = None,
+                 context_budget: Budget | None = None,
+                 context_store: CompressionStore | None = None,
+                 session_id: str = '', turns: TurnLog | None = None) -> None:
+        self.llm, self.registry, self._clock, self._can_undo = llm, registry, clock, can_undo
+        self._checkpoint, self._profiles = checkpoint, profiles
+        self._guide_router = guide_router
+        self._context_budget = context_budget or Budget()
+        # 只有「有名字的会话」才落盘摘要：临时会话不该把用户原话写进磁盘。
+        self._context_store, self._session_id = context_store, session_id
+        # 对话轮的库句柄交回宿主（页面刷新后靠它接续）。agent 自己不读也不写：历史仍由
+        # 调用方通过 run(history=...) 传进来，agent 里再存一份就是第二份真相。
+        self.turns = turns
+        self._draft = checkpoint.load() if checkpoint is not None else None
+        self._repreview_required = self._draft is not None
+        self._lock = RLock()
 
-    def run(self, user_text: str, *, baby_id: str = "default", max_turns: int | None = None) -> AgentResult:
-        messages: list[dict[str, Any]] = [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_text},
-        ]
-        # 待确认草稿版本作为系统上下文注入：真实模型据此判断能否 commit；
-        # RuleClient 也据此跨 run 记住草稿，避免重复 propose 覆盖。
-        if self.pending_draft:
-            messages.insert(1, {"role": "system", "content": f"当前待确认草稿 draft_version={self.pending_draft}"})
-        steps: list[AgentStep] = []
-        pending_draft = self.pending_draft
-        limit = max_turns or self.MAX_TURNS
+    def _refresh_checkpoint(self) -> None:
+        if self._checkpoint is None:
+            return
+        try:
+            latest = self._checkpoint.load()
+        except Exception:
+            LOGGER.warning('harness.checkpoint_reload_failed')
+            self._draft = None
+            self._repreview_required = True
+            return
+        current_version = self._draft.draft_version if self._draft and self._draft.state == 'pending' else None
+        latest_version = latest.draft_version if latest else None
+        if current_version != latest_version:
+            self._draft = latest
+            self._repreview_required = latest is not None
 
-        for turn in range(1, limit + 1):
-            pending_draft = self.pending_draft
-            tools = self.registry.schemas(include_commit=pending_draft is not None)
-            try:
-                decision = self.llm.decide(messages, tools)
-            except Exception as exc:
-                return AgentResult("模型调用失败，请重试。", steps, error=f"{type(exc).__name__}")
+    def _reload_after_conflict(self) -> None:
+        self._draft = None
+        self._repreview_required = True
+        self._refresh_checkpoint()
 
-            calls = decision.get("tool_calls") or []
-            results: list[str] = []
-            names: list[str] = []
-            assistant_msg: dict[str, Any] = {
-                "role": "assistant",
-                "content": decision.get("text") or "",
-                "tool_calls": [
-                    {"id": c["id"], "type": "function",
-                     "function": {"name": c["name"], "arguments": json.dumps(c["arguments"], ensure_ascii=False)}}
-                    for c in calls
-                ],
-            }
-            messages.append(assistant_msg)
+    @property
+    def pending_draft(self) -> PendingDraft | None:
+        with self._lock:
+            self._refresh_checkpoint()
+            if self._draft and self._draft.state == 'pending' and self._active(self._now()):
+                item = self._draft
+                return replace(item, draft=dict(item.draft))
+            return None
 
-            for call in calls:
-                name = call["name"]
-                names.append(name)
-                args = dict(call.get("arguments") or {})
-                if "baby_id" not in args:
-                    args["baby_id"] = baby_id
-                result = self.registry.call(name, args)
-                results.append(f"{name}: {'ok' if result.ok else 'error'} {result.content[:400]}")
-                if name == "propose_record" and result.ok and result.data.get("draft_version"):
-                    self.pending_draft = result.data["draft_version"]
-                if name == "commit_record" and result.ok:
-                    self.pending_draft = None
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": call["id"],
-                    "content": json.dumps({"ok": result.ok, "content": result.content, **result.data}, ensure_ascii=False),
-                })
-            steps.append(AgentStep(turn, decision.get("text") or "", names, results, decision.get("finish_reason")))
+    def preview_pending(self, *, baby_id: str) -> tuple[str, str] | None:
+        """给可信交互层：返回 (回显文本, 草稿版本)，没有有效草稿时返回 None。
 
-            if not calls:
-                return AgentResult(decision.get("text") or "（无回答）", steps)
-            if decision.get("finish_reason") == "stop" and results and not self._needs_more(messages):
-                # 模型已给出最终文本且无新工具意图
-                if decision.get("text"):
-                    return AgentResult(decision["text"], steps)
+        与 `confirm()` 成对使用——页面拿到的版本必须来自它展示的那份回显，
+        所以不给「只看版本不问文案」的入口。文案复用 `_preview`，避免入口各写一份。
+        """
+        with self._lock:
+            item = self.pending_draft
+            if item is None or item.baby_id != baby_id:
+                return None
+            return self._preview(item, []).text, item.draft_version
 
-        return AgentResult("已达到最大工具轮次，请缩小问题范围后重试。", steps, error="max_turns")
+    def _now(self) -> datetime:
+        now = self._clock()
+        if now.utcoffset() is None:
+            raise ValueError('harness clock must be timezone aware')
+        return now.astimezone(SHANGHAI)
+
+    def _active(self, now: datetime) -> bool:
+        if not self._draft or self._draft.state not in {'pending', 'approved'}:
+            return False
+        age = now.astimezone(UTC) - self._draft.created_at.astimezone(UTC)
+        if not timedelta(0) <= age < self.DRAFT_TTL:
+            item = self._draft
+            self._draft = replace(item, state='expired')
+            if self._checkpoint is not None:
+                try:
+                    self._checkpoint.discard(item)
+                except CheckpointConflict:
+                    self._reload_after_conflict()
+                except Exception:
+                    LOGGER.warning('harness.checkpoint_expiry_cleanup_failed')
+            return False
+        return True
+
+    def load_profile(self, *, baby_id: str) -> BabyProfile | None:
+        """可信交互层专用；不向模型暴露画像或保存工具。"""
+        return self._profiles.load(baby_id) if self._profiles is not None else None
+
+    def save_confirmed_profile(self, *, baby_id: str, amount_ml: int, expected_version: str | None) -> BabyProfile:
+        """可信入口已单独回显并确认默认量；和喂养记录提交不是同一操作。"""
+        if self._profiles is None:
+            raise ValueError('profile store not configured')
+        return self._profiles.save_confirmed({'baby_id': baby_id, 'version': '',
+                                              'confirmed_defaults': {'amount_ml': amount_ml}},
+                                             expected_version=expected_version)
 
     @staticmethod
-    def _needs_more(messages: list[dict[str, Any]]) -> bool:
-        """判断模型是否仍需继续：刚拿到工具结果且尚未给出总结时需要再跑一轮。"""
-        if not messages:
-            return False
-        last = messages[-1]
-        return last.get("role") == "tool"
+    def _preview(item: PendingDraft, steps: list[AgentStep]) -> AgentResult:
+        source = '（来自已确认的默认奶量）' if item.profile_version is not None else ''
+        when = item.draft['occurred_at'].astimezone(SHANGHAI)
+        text = f'草稿：{draft_label(item.draft)}{source}｜北京时间 {when:%Y-%m-%d %H:%M}。尚未写入，请输入「确认」。'
+        return AgentResult(text, steps, status='needs_confirmation', draft_version=item.draft_version)
+
+    def _stage(self, baby_id: str, turn_id: str, draft: RecordDraft, steps: list[AgentStep], *,
+               profile_version: str | None = None) -> AgentResult:
+        item = PendingDraft(baby_id, draft_version(baby_id, turn_id, draft), self._now(), 'pending', turn_id,
+                            draft, profile_version)
+        try:
+            if self._checkpoint is not None:
+                self._checkpoint.save_new(item)
+        except CheckpointConflict:
+            self._reload_after_conflict()
+            return AgentResult('会话草稿已变更，已刷新本地状态。未写入。', steps, 'checkpoint_conflict', 'rejected')
+        except Exception:
+            LOGGER.warning('harness.checkpoint_save_failed')
+            return AgentResult('无法保存待确认草稿；请重新打开会话。未写入记录。', steps, 'checkpoint_failed', 'rejected')
+        self._draft = item
+        self._repreview_required = False
+        return self._preview(item, steps)
+
+    def _propose_default(self, baby_id: str, now: datetime) -> AgentResult:
+        if self._active(now):
+            return AgentResult('已有待确认草稿，请先确认、取消或更正。', error='draft_pending', status='rejected')
+        try:
+            profile = self.load_profile(baby_id=baby_id)
+        except Exception:
+            LOGGER.warning('harness.profile_load_failed')
+            return AgentResult('默认奶量暂不可用，请明确提供数量和单位。未写入。', error='profile_unavailable', status='rejected')
+        if profile is None:
+            return AgentResult('当前宝宝还未设置默认奶量，请明确提供数量和单位。未写入。',
+                               error='no_profile_default', status='needs_clarification')
+        draft: RecordDraft = {'kind': 'feeding', 'unit': 'mL', 'value': profile['confirmed_defaults']['amount_ml'],
+                              'occurred_at': now.replace(second=0, microsecond=0)}
+        if validate_draft(draft)['status'] != 'pass':
+            return AgentResult('默认奶量无效，请明确提供数量和单位。未写入。', error='invalid_profile', status='rejected')
+        return self._stage(baby_id, uuid4().hex, draft, [], profile_version=profile['version'])
+
+    def _host_kinds(self, baby_id: str, now: datetime) -> frozenset[ToolKind]:
+        kinds = set(MODEL_KINDS)
+        if self._active(now) and self._draft and self._draft.baby_id == baby_id and self._draft.state == 'approved':
+            kinds.add('commit')
+        try:
+            if self._can_undo(baby_id):
+                kinds.add('undo')
+        except Exception:
+            LOGGER.warning('harness.undo_lookup_failed')
+        return frozenset(kinds)
+
+    def action_schemas(self, *, baby_id: str) -> list[dict]:
+        """给可信交互层的能力视图；绝不作为模型工具列表。"""
+        with self._lock:
+            return self.registry.schemas(allowed=self._host_kinds(baby_id, self._now()))
+
+    def confirm(self, *, baby_id: str, draft_version: str) -> AgentResult:
+        """只给可信入口：调用此 API 即显式审批，版本必须是入口看到的当前回显。"""
+        with span('harness_confirm', 'harness') as event:
+            result = self._confirm(baby_id=baby_id, draft_version=draft_version)
+            self._trace_result(event, result)
+            return result
+
+    def _confirm(self, *, baby_id: str, draft_version: str) -> AgentResult:
+        with self._lock:
+            self._refresh_checkpoint()
+            now = self._now()
+            item = self._draft
+            if (not self._active(now) or item is None or item.state != 'pending' or item.baby_id != baby_id
+                    or not isinstance(draft_version, str) or not draft_version.isascii()
+                    or not hmac.compare_digest(item.draft_version, draft_version)):
+                return AgentResult('没有匹配且有效的待确认草稿，未写入。', error='invalid_confirmation', status='rejected')
+            if self._repreview_required:
+                return AgentResult('请先输入 /草稿 重新查看回显，再明确确认。未写入。',
+                                   error='repreview_required', status='rejected')
+            self._draft = replace(item, state='approved')
+            try:
+                allowed = self._host_kinds(baby_id, now) & {'commit'}
+                result = self.registry.call('commit_record', {'draft_version': draft_version}, allowed=allowed,
+                                            context=ToolContext(baby_id, now, turn_id=item.turn_id, approved_draft=item.draft,
+                                                                profile_version=item.profile_version))
+                if result.ok:
+                    self._draft = replace(item, state='committed')
+                elif result.code == 'checkpoint_conflict':
+                    self._reload_after_conflict()
+                return self._action_result('commit_record', result)
+            finally:
+                # 失败后可重新显式审批，但本次授权无论如何不跨轮。
+                if self._draft and self._draft.state == 'approved':
+                    self._draft = item
+
+    @staticmethod
+    def _action_result(name: str, result: ToolResult) -> AgentResult:
+        return AgentResult(result.content, [AgentStep(1, (name,), (result.code,))],
+                           error=None if result.ok else result.code, status='done' if result.ok else 'rejected')
+
+    @staticmethod
+    def _trace_result(event: Span, result: AgentResult) -> None:
+        event.status(status_from_result({'status': result.status}))
+        event.code(result.error or result.status)
+
+    def run(self, user_text: str, *, baby_id: str = 'default', max_turns: int | None = None,
+            history: Sequence[Mapping[str, Any]] | None = None) -> AgentResult:
+        """跑一轮。`history` 是此前的对话消息（不含 system 与当前输入）。
+
+        传递原始历史而不是传压缩结果：压缩发生在拼装时，调用方不承担预算知识。
+        """
+        with span('harness_turn', 'entry') as event:
+            result = self._run(user_text, baby_id=baby_id, max_turns=max_turns, history=history)
+            self._trace_result(event, result)
+            return result
+
+    def _run(self, user_text: str, *, baby_id: str, max_turns: int | None,
+             history: Sequence[Mapping[str, Any]] | None = None) -> AgentResult:
+        with self._lock:
+            self._refresh_checkpoint()
+            now = self._now()
+            clean = unicodedata.normalize('NFKC', user_text).strip()
+            command = clean.rstrip('。!').strip()
+            item = self._draft
+            was_pending = item is not None and item.state == 'pending'
+            active = self._active(now)
+            if command == '/草稿':
+                if not active or item is None or item.baby_id != baby_id:
+                    return AgentResult('没有属于当前宝宝的有效待确认草稿。', error='no_pending', status='rejected')
+                self._repreview_required = False
+                return self._preview(item, [])
+            if command in {'确认', '/确认'}:
+                return self.confirm(baby_id=baby_id, draft_version=item.draft_version if item and active else '')
+            correction = re.fullmatch(r'\s*/?更正\s*[:：]\s*(.+?)\s*', user_text)
+            if command in {'取消', '/取消', '更正', '/更正'} or correction or (command in {'撤销', '/撤销'} and was_pending):
+                if not active or item is None or item.baby_id != baby_id:
+                    return AgentResult('没有属于当前宝宝的有效待确认草稿。', error='no_pending', status='rejected')
+                try:
+                    if self._checkpoint is not None:
+                        self._checkpoint.discard(item)
+                except CheckpointConflict:
+                    self._reload_after_conflict()
+                    return AgentResult('会话草稿已变更，已刷新本地状态。未写入。', error='checkpoint_conflict', status='rejected')
+                except Exception:
+                    LOGGER.warning('harness.checkpoint_discard_failed')
+                    return AgentResult('无法丢弃草稿，请重新打开会话核对。未写入。', error='checkpoint_failed', status='rejected')
+                self._draft = replace(item, state='superseded' if correction or '更正' in command else 'cancelled')
+                if not correction:
+                    return AgentResult('已丢弃待确认草稿，未写入。', status='cancelled')
+                user_text = correction[1]
+            elif command in {'撤销', '/撤销'}:
+                with span('harness_undo', 'harness') as event:
+                    allowed = self._host_kinds(baby_id, now) & {'undo'}
+                    result = (self._action_result('undo_last', self.registry.call('undo_last', {}, allowed=allowed,
+                                                                               context=ToolContext(baby_id, now)))
+                              if allowed else AgentResult('本会话没有可撤销的写入。', error='no_undo', status='rejected'))
+                    self._trace_result(event, result)
+                    return result
+            if normalize(user_text) in OLD_DEFAULT:
+                with span('harness_default', 'harness') as event:
+                    result = self._propose_default(baby_id, now)
+                    self._trace_result(event, result)
+                    return result
+            first = None if active else self._guide_fast_decision(user_text)
+            return self._run_model(user_text, baby_id, now, max_turns, first=first, history=history)
+
+    def _guide_fast_decision(self, text: str) -> Decision | None:
+        # 不是形状过滤：只有与预置字面量完全匹配的输入才能外发。
+        if self._guide_router is None or (question := approved_question(text)) is None:
+            return None
+        with span('harness_guide_fast_route', 'harness') as event:
+            try:
+                hint = self._guide_router.classify(question)
+            except Exception:
+                # 禁止输出供应商异常正文、请求原文和密钥。
+                event.status('error')
+                event.code('route_unavailable')
+                LOGGER.warning('harness.guide_fast_route_unavailable')
+                return None
+            if hint.label != 'guide' or not (MIN_CONFIDENCE <= hint.confidence <= 1
+                                            and MIN_PROBABILITY <= hint.probability <= 1):
+                event.code('route_abstain')
+                return None
+            event.code('route_selected')
+            # 只有宿主构造的只读调用；仍通过原工具白名单、schema、RAG 阈值与顾问。
+            return Decision(calls=(ToolCall('retrieve_guide', {'question': question}, 'guide-fast-route'),))
+
+    def _mask_stale_observations(self, messages: list[dict[str, Any]], *,
+                                 tools: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+        """预算已经超了：把旧观测换成占位符，救回来就返回新列表，救不回返回 None。
+
+        只试一次、不复位：被遮蔽的观测在这次 run 里不会再回来。回到「省不下 token 又留着
+        原文」等于什么都没做，而反复遮蔽会让后面的轮次越削越空。
+        """
+        masked = mask_observations(messages, keep=KEEP_OBSERVATIONS)
+        if masked.masked == 0 or masked.saved <= 0:
+            return None
+        try:
+            self._context_budget.enforce(masked.messages, tools=tools)
+        except BudgetExceeded:
+            return None
+        # 只有真的救回了这一轮才记一笔：遮蔽失败时消息列表会被丢弃，记成「省了 token」是假的。
+        with span('harness_observation', 'harness') as event:
+            event.code('obs_masked')
+        return masked.messages
+
+    def _run_model(self, user_text: str, baby_id: str, now: datetime, max_turns: int | None,
+                   *, first: Decision | None = None,
+                   history: Sequence[Mapping[str, Any]] | None = None) -> AgentResult:
+        with span('harness_tool_scope', 'harness') as scope_event:
+            scope = scope_for(user_text)
+            scope_event.code(scope.code)
+        # 首轮只给路由选中的工具（省 schema 的 token），后续轮扩到全量——后续轮的意图
+        # 常被第一轮结果改写（查完才决定要不要记）。
+        tools = self.registry.schemas(only=scope.names)
+        try:
+            assembly = assemble(system=SYSTEM_PROMPT, tools=tools, history=history or (),
+                                user_text=user_text, budget=self._context_budget,
+                                store=self._context_store, session_id=self._session_id)
+        except BudgetExceeded:
+            # 硬约束（system / 工具契约 / 当前输入）本身就装不下：缩减规则或工具是产品决策，
+            # 不能由压缩层偷偷决定，所以这里如实报错。
+            return AgentResult('本轮上下文超出预算，未执行。请缩短提问或新开会话。',
+                               error='context_over_budget', status='rejected')
+        with span('harness_context', 'harness') as context_event:
+            source = assembly.compression.summary_source
+            context_event.code(f'{assembly.level}_{source}' if source != 'none' else assembly.level)
+        messages = assembly.messages
+        steps: list[AgentStep] = []
+        context = ToolContext(baby_id, now, user_text, uuid4().hex)
+        verified_read: str | None = None
+        retries = 0  # 本次 run 已回灌的错误次数；每个失败最多给模型一次修正机会。
+        limit = min(self.MAX_TURNS, max(1, max_turns)) if max_turns is not None else self.MAX_TURNS
+        for turn in range(1, limit + 1):
+            with decision_round(turn):
+                if turn > 1:
+                    # 第二轮起工具列表回到全量，schema 变大要挤占额度：每轮实测一次再发请求。
+                    tools = self.registry.schemas()
+                    try:
+                        self._context_budget.enforce(messages, tools=tools)
+                    except BudgetExceeded:
+                        # 观察遮蔽：只有预算已经不够时才动旧观测——没有失败风险时不损失信息。
+                        masked_messages = self._mask_stale_observations(messages, tools=tools)
+                        if masked_messages is None:
+                            return AgentResult('上下文已超出预算，本轮未继续。请缩短提问或新开会话。',
+                                               steps, error='context_over_budget', status='rejected')
+                        messages = masked_messages
+                try:
+                    if turn == 1 and first is not None:
+                        decision = first
+                    else:
+                        name = 'harness_rule' if isinstance(self.llm, RuleClient) else 'harness_decide'
+                        with span(name, 'harness'):
+                            decision = self.llm.decide(messages, tools)
+                except Exception:
+                    LOGGER.warning('harness.model_failed')
+                    return AgentResult('模型调用失败，请重试。', steps, error='model_failed', status='rejected')
+                if not decision.calls:
+                    # 窄视图下模型可能因为看不见要用的工具而说不出话：扩到全量再问一次，
+                    # 把「漏召回」从功能失败降级成多一次调用。最后一轮不扩，避免空转到上限。
+                    if turn == 1 and scope.narrowed and turn < limit:
+                        with span('harness_tool_scope_expand', 'harness') as expand:
+                            expand.code('empty_decision')
+                        continue
+                    # 保留工具循环，但不展示无证据的模型话术（包括模型没调用指南工具的情况）。
+                    if verified_read is not None:
+                        return AgentResult(verified_read, steps)
+                    return AgentResult('没有可核验的工具结果，暂无法作答。若要记录，请说明类别、数量和单位；若要查询，请提出具体问题。',
+                                       steps, error='ungrounded_response', status='refused')
+                if len(decision.calls) > 8:
+                    return AgentResult('工具调用数量超出限制。', steps, error='tool_limit', status='rejected')
+                # 预检整批权限：一个越权调用即拒绝整批，不留下半套提案。
+                for call in decision.calls:
+                    spec = self.registry.get(call.name)
+                    if spec is None or spec.kind not in MODEL_KINDS:
+                        safe_name = spec.name if spec and spec.name in HARNESS_TOOLS else 'unknown'
+                        with span('harness_tool_gate', 'harness') as gate:
+                            gate.status('error')
+                            gate.code('not_allowed')
+                        steps.append(AgentStep(turn, (safe_name,), ('not_allowed',)))
+                        return AgentResult('模型请求了未授权工具，未执行。', steps, 'not_allowed', 'rejected')
+                assistant_calls = [{'id': c.id, 'type': 'function', 'function': {
+                    'name': c.name, 'arguments': json.dumps(c.arguments, ensure_ascii=False)}} for c in decision.calls]
+                messages.append({'role': 'assistant', 'content': decision.text or None, 'tool_calls': assistant_calls})
+                for call in decision.calls:
+                    if call.name == 'propose_record' and self._active(now):
+                        return AgentResult('已有待确认草稿，请先确认、取消或更正。', steps, 'draft_pending', 'rejected')
+                    result = self.registry.call(call.name, call.arguments, context=context)
+                    steps.append(AgentStep(turn, (call.name,), (result.code,)))
+                    if not result.ok:
+                        # 反馈闭环：可修正的工具失败把脱敏错误码回灌给模型一次，让其有界重试。
+                        # 只回灌固定 code 与固定提示，绝不回灌原话、业务值、异常正文或身份。
+                        if (getattr(self.llm, 'retry_on_tool_error', False) is True and result.code in RETRYABLE_CODES
+                                and retries < MAX_RETRIES and turn < limit):
+                            retries += 1
+                            observation = json.dumps({'ok': False, 'code': result.code,
+                                                      'hint': _RETRY_HINT[result.code]}, ensure_ascii=False)
+                            messages.append({'role': 'tool', 'tool_call_id': call.id, 'content': observation})
+                            with span('harness_tool_feedback', 'harness') as feedback:
+                                feedback.code(result.code)
+                            continue
+                        return AgentResult(result.content, steps, result.code, 'rejected')
+                    if call.name == 'propose_record':
+                        draft = result.data['draft']
+                        return self._stage(baby_id, context.turn_id, draft, steps)
+                    if call.name == 'weekly_report':
+                        return AgentResult(result.content, steps)  # 展示 Skill 的确定性统计，不让模型重算。
+                    if call.name == 'retrieve_guide':
+                        # 不把空证据返给生成模型「自行补答」，也不让它改写引用。
+                        return AgentResult(result.content, steps, status='refused' if result.code == 'no_evidence' else 'done',
+                                           evidence=result.data.get('evidence', []))
+                    verified_read = result.content
+                    # 观测先进模型之前就封顶：工具能返回任意长度，不能让一次调用把窗口吃掉。
+                    observation = clip_payload({'ok': result.ok, 'content': result.content, **result.data})
+                    if observation.clipped:
+                        with span('harness_observation', 'harness') as clip_event:
+                            clip_event.code('obs_clipped')
+                    messages.append({'role': 'tool', 'tool_call_id': call.id,
+                                     'content': json.dumps(observation.payload, ensure_ascii=False)})
+        return AgentResult('已达到最大工具轮次，请缩小问题范围后重试。', steps, 'max_turns', 'rejected')

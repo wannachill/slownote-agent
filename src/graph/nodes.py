@@ -214,20 +214,35 @@ def retrieve_guidance(state: GraphState, runtime: Runtime[RuntimeServices]) -> G
     """拒绝诊断、给药及个体化问题；其它问题仍须过证据相关性门。"""
     text = state["turn"]["text"]
     question = normalize(text, query=True).removeprefix("指南:")
-    if not runtime.context.search or any(word in question for word in (
+    if any(word in question for word in (
         "药", "剂量", "诊断", "早产", "过敏", "发烧", "发热", "窒息", "呛住", "呼吸困难", "几度",
     )):
         return {"evidence": []}
-    try:
-        return {"evidence": runtime.context.search(question)}
-    except (RuntimeError, ValueError, OSError, sqlite3.Error):
+    if runtime.context.guide_search is None:
         return {"evidence": []}
+    # 检索三态：设施故障与正常检索无证据不能互相冒充。
+    outcome = runtime.context.guide_search(question)
+    if outcome.status == "unavailable":
+        return {"result": {"status": "error", "guide_status": "unavailable", "text": "本地指南暂不可用，请稍后重试。"}}
+    if evidence := outcome.evidence():
+        return {"evidence": evidence}
+    return {"result": {"status": "refused", "guide_status": "no_evidence", "text": REFUSAL}}
 
 
 def consult_health_advisor(state: GraphState, runtime: Runtime[RuntimeServices]) -> GraphState:
-    """独立子图只有只读能力，不提供写工具。"""
+    """独立子图只获得证据，不持有记录工具。"""
     advisor = runtime.context.advisor
-    return {"result": advisor.answer(state["turn"]["text"], state["evidence"])} if advisor else refuse_without_evidence(state)
+    if advisor is None:
+        return refuse_without_evidence(state)
+    result = advisor.answer(state["turn"]["text"], state["evidence"])
+    if runtime.context.guide_search:
+        if result["status"] == "done" and result.get("evidence"):
+            result["guide_status"] = "grounded"
+        elif result["status"] == "refused":
+            result["guide_status"] = "no_evidence"
+        elif result["status"] == "error":
+            result["guide_status"] = "unavailable"
+    return {"result": result}
 
 
 def refuse_without_evidence(state: GraphState) -> GraphState:

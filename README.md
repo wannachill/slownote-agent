@@ -2,30 +2,47 @@
 
 AI 产品经理面试作品集：用一句话记录喂养、成长、日记或自定义事件，也能回查近期记录、生成周报，或询问有来源的育儿信息。只做本地演示，不部署、不接小程序和生产数据库。所有演示业务数据都使用合成样本。
 
-**阶段 4 已交付：** 四类记录、周报、指南问答和浏览器录音可在本地演示；附 40 条合成标注、离线对照结果、脱敏 trace、成本延迟账本和面试稿。
+| 入口 | 状态 | 能力 | 评估归属 |
+| --- | --- | --- | --- |
+| `src/graph` CLI（`python -m app.cli --offline`） | 旧确定性工作流，保留作安全与对照路径 | 文字记录、确认、查询与周报；指南使用统一 `rag/` | `src.evals.run`：旧 Graph 40 条 |
+| Streamlit（`app/streamlit_app.py`） | 与自主 CLI 同一条 harness 主循环 | 文字、录音转写、待确认回显与画像；多轮历史、上下文预算与摘要落盘在页面上同样生效 | `tests/test_streamlit_rag.py` 验证三态标签、审批写入、放弃草稿、长历史压缩落盘；不计入两套 40 条，真实麦克风未验证 |
+| `app/agent_cli.py`（`python -m app.agent_cli --offline`） | 当前自主 Agent 主入口 | harness 工具循环、宿主确认与撤销、周报、命名会话及 `rag/` 检索 | `src.evals.harness_run`：独立的 harness 40 条 |
+| RAG 控制台（`streamlit run app/rag_lab.py`） | 只读可视化控制台，不是业务入口 | 四个页签：检索诊断（召回漏斗、四阶段分面图、准入判定、命中词分解）、门槛分析、语料与切片、索引状态；不读写记录库 | `tests/test_rag_lab.py`：检视三态、阈值、脱敏、页签分支与分解一致性 |
 
-**阶段 5（自主 Agent + 完整 RAG）已交付：** 在原确定性图之上新增 `harness/`（自主 agent loop）与 `rag/`（独立 RAG 子系统）。模型在运行时自主选择工具、多轮循环，不再由硬编码 if-else 决定路径；RAG 覆盖切片 → 向量化 → BM25+向量 RRF 粗排 → Cross-Encoder 精排 → 带出处召回，并兼容 LLM Wiki 的三层知识思想。写入采用「自主执行 + 可撤销审计」。原 `src/graph` 保留为确定性安全执行层。
+**阶段 5 已通过本地离线回归；真实 DeepSeek live 未验证。** 四个入口共用同一套 `rag.KnowledgeInvoker`，区分有出处、无证据和指南不可用；各入口的审批和记忆流程仍独立。旧的 `src/rag` 已删除，旧 Graph CLI 改用同一套检索，其 40 条评估已重跑通过；旧 Graph 不是自主 CLI 每次写入前的必经层。
 
-## 自主 Agent 与完整 RAG（阶段 5）
-
-两套引擎并存，职责不同：
-
-| 引擎 | 定位 | 入口 |
-| --- | --- | --- |
-| `harness/` 自主 agent | 模型在运行时自主选工具、多轮循环；控制流不写死 | `app/agent_cli.py`、`harness/agent.py` |
-| `src/graph` 确定性图 | 带确认回显的安全执行层；旧版 40 条评估基于它 | `app/cli.py`、`src/graph/workflow.py` |
-| `rag/` 独立检索子系统 | 切片→向量→混合粗排→精排→知识召唤 | `rag/invoke.py` |
+## 自主 Agent 与统一 RAG（阶段 5）
 
 启动自主 agent（离线零密钥即可演示工具循环）：
 
-```bash
+```powershell
 .\.venv\Scripts\python.exe -B -X utf8 -m app.agent_cli --offline
-# 有 .env 配 DEEPSEEK_API_KEY 时可去掉 --offline 走真实模型
 ```
 
-演示话术：`刚喝了120毫升` → agent 自主调 `propose_record` 出草稿 → `确认` → 自主调 `commit_record` 落库并记审计 → `今天喝了多少奶` → 自主调 `query_records` → `撤销` → 自主调 `undo_last` 回滚。每一步打印轮次与工具名，直观展示「模型决策、harness 执行」。
+演示话术：`刚喝了120毫升` → `propose_record` 回显草稿（无业务写入）→ `确认` → **宿主**调用 `commit_record` 落库并记审计 → `今天喝了多少奶` → `query_records` 查询真实记录 → `撤销` → **宿主**执行 `undo_last`。再问 `什么时候添加辅食` 查看引用，问 `火星上有水吗` 查看无依据拒答。离线时提案和查询由 RuleClient 选工具；确认与撤销始终不交给模型。
 
-RAG 可插拔后端（面试讲取舍）：默认 `hash-512` + `lexical-coverage` 零依赖开箱即跑；装 `FlagEmbedding` 并下载权重后自动升级为 `BGE-M3` 向量 + `bge-reranker-v2-m3` 精排。8GB 显存可跑但不要与生成模型同时驻留。
+RAG 默认使用 `hash-512` 字面向量 + `lexical-coverage`，Chroma 本地持久化索引，BM25 / 向量扫描 / RRF 在 Python 完成，不走 Chroma ANN。精排先用绝对相关性门槛拒答（PowerShell 可设置 `$env:SLOWNOTE_RAG_LEXICAL_THRESHOLD`，默认 `0.68`），再用相对分排序。接受 `[0, 1]`，配置 `0` 时仍排除零相关证据；空值、非有限值或越界会在启动时报配置错误。正常检索中的缺证据与索引或检索故障分开提示；引用是本地整理的中文摘要，不是 NHS 原文引语。
+
+可选 BGE-M3（稠密分支）或 Cross-Encoder 只能通过 Python 显式注入本地权重；需自备可选依赖和 safetensors 快照，不自动下载或切换。可选权重未验证，默认路径不依赖它们。当前语料只有两份指南、四个小节；Markdown 是导入能力（`kind="wiki"`），不生成知识页。
+
+模块 C 离线演示（建议用独立命名空间）：
+
+```powershell
+.\.venv\Scripts\python.exe -B -X utf8 -m app.agent_cli --offline --namespace interview-demo --session feeding-demo --baby demo
+```
+
+- `生成周报`：通过本地 MCP 发现并调用只读工具，按北京时间汇总最近七个已结束的自然日；任一对比窗口存在无记录日时不判断趋势。MCP 是工具发现和调用协议；模型看到的是宿主审核后的 function calling schema，写入和撤销仍走宿主事务，不走 MCP。
+- `/设置默认奶量 130` → `确认设置` → `还是老样子`：只为当前宝宝保存显式默认量，并据此生成待确认草稿。普通记录不会修改画像；默认值在回显后发生变化时，旧草稿不能提交。
+- 显式命名会话使用本地 SQLite checkpoint，只恢复待确认草稿，不恢复授权或聊天历史。同一命名空间、会话和宝宝重启后，先 `/草稿` 重看，再输入 `确认`；草稿有效期为 15 分钟。它不复用旧 Graph 的 LangGraph checkpoint。
+- 指南问答经健康顾问子图筛选证据。顾问只接收问题和候选证据，不持有 MCP client、数据库或记录工具；离线不调用模型，模型选择路径仅经 mock 验证。
+
+### 可选实验：Jev 指南快路由（默认关闭）
+
+只在自主 CLI 试点，不改变 Streamlit / 旧 Graph。显式使用 `--jev-synthetic` 才启用，不能与 `--offline` 同用。只有 `什么时候添加辅食？`（正例）、`火星上有水吗？`（拒答对照）两条预置合成问题，在 NFKC 归一化并去除首尾空白后完全匹配，才会将对应白名单字面量发送给 Jev。`guide` 必须同时满足选项概率 ≥ `0.85`、置信度 ≥ `0.80`，阈值尚未标定。其他输入不调用 Jev，沿用原 harness；有待确认草稿时也跳过 Jev。
+
+通过门槛只触发 `retrieve_guide`，仍走原工具校验、RAG 门槛和顾问；无依据时仍拒答。低置信度、其他意图、超时、限流和异常响应都回到原 agent loop。Jev 不接收对话历史、画像、宝宝 ID、数据库记录或检索证据，不提供工具参数，也不能确认或撤销。
+
+**隐私与验证边界：** Jev 请求只发送固定的白名单文本，不透传原始输入。白名单不约束 DeepSeek：在线模式的原有回退与顾问仍可能处理本轮文本，因此整场演示只用合成数据。真实启用需在进程环境设置 `TYPESAFE_API_KEY`，并按原方式配置 DeepSeek（用于回退和在线顾问）。默认离线演示不需要密钥。`--trace` 只记录固定路由状态和耗时，不记录文本、密钥或概率；DeepSeek token 账本不包含 Jev 用量。本轮只用 mock transport 验证协议、回退与权限，未验证真实调用、准确率、提速或费用。
 
 ## 五层架构
 
@@ -34,7 +51,7 @@ RAG 可插拔后端（面试讲取舍）：默认 `hash-512` + `lexical-coverage
 | 交互 | 文字直入；浏览器录音经 ASR 转文字；回显、确认、结论 | `app/`、`src/agents/main_agent.py` |
 | 认知 | 意图置信度、路由、异常值检查和写前反思 | `src/graph/`、`src/guardrails/` |
 | 能力 | 结构化参数、服务端工具、MCP、周报技能、健康顾问 | `src/tools/`、`src/skills/`、`src/agents/` |
-| 知识 | SQLite 会话 checkpoint、结构化宝宝画像、本地 Chroma 与可追溯指南 | `src/memory/`、`src/rag/`、`data/` |
+| 知识 | SQLite 会话 checkpoint、结构化宝宝画像、本地 Chroma 与可追溯指南 | `src/memory/`、`rag/`、`data/` |
 | 评估 | 标注集、离线评估、成本延迟账本；本地脱敏日志 | `src/evals/`、`src/observability/` |
 
 ```mermaid
@@ -63,22 +80,23 @@ flowchart TD
     Reply --> Trace[评估：脱敏链路与结果]
 ```
 
-图为演示链路。关键边界是**模型提出参数，不批准、不执行写入**。例如「刚喝了 120 毫升」先生成草稿，检查时间、数量和单位，再回显。用户明确确认同一版本，服务端才允许写入；更正后必须重新确认。若用户问「最近喝了多少」，走 SQL 只读聚合，不检索指南。若问「这种波动说明什么」，指南无依据时拒答，不用模型常识补空白。在评估捕获范围内，节点状态贯穿全链路，包括确认中断、恢复或失败；普通交互默认不落 trace 文件。
+图为旧 Graph 的演示链路；自主 CLI 改用独立的 harness 工具循环和宿主审批。关键边界是**模型提出参数，不批准、不执行写入**。例如「刚喝了 120 毫升」先生成草稿，检查时间、数量和单位，再回显。用户明确确认同一版本，服务端才允许写入；更正后必须重新确认。若用户问「最近喝了多少」，走 SQL 只读聚合，不检索指南。若问「这种波动说明什么」，指南无依据时拒答，不用模型常识补空白。在评估捕获范围内，节点状态贯穿全链路，包括确认中断、恢复或失败；普通交互默认不落 trace 文件。Harness 六层覆盖、前馈/反馈边界和厚薄取舍见 [Harness 覆盖对照](docs/harness-coverage.md)。
 
 ## 十个技术点如何解决业务问题
 
-| 技术点 | 业务锚点与取舍 | 阶段 |
-| --- | --- | --- |
-| 1. 意图识别 | 「今天喝奶了吗」是查询，不是记录。结合 LLM 分类、规则兜底和置信度阈值；证据冲突或信心不足时反问。 | 2 |
-| 2. Function calling | 提取「120 mL」等结构化参数；服务端校验 schema 和业务规则。模型没有数据库凭证，参数不是执行授权。 | 2 |
-| 3. MCP | 让语音和文字等入口复用记录、查询、统计工具，客户端动态发现后仍按白名单过滤。Function calling 管“模型如何提议调用”，MCP 管“应用如何发现并调用外部工具”；单一入口用本地函数也足够。 | 3 |
-| 4. Skill | 周报把读取、聚合、标注缺失与撰写固化为一个可复用流程。一次简单查询无需 Skill；漏记不等于没发生。 | 3 |
-| 5. Sub-agent | 健康顾问有独立提示词和只读白名单，与记录写入隔离；不做诊断。查询一个数字无需子代理。 | 3 |
-| 6. RAG | 指南问答返回带出处和章节的证据；无命中或相关性不足就拒答。记录查询和统计无需向量库。 | 3 |
-| 7. 两层记忆 | SQLite checkpoint 按会话恢复待确认草稿；长期画像保存用户明确确认的默认值。「老样子」无默认就问；当轮明确值优先但不改长期默认，冲突时不静默覆盖。 | 2 内存确认；3 持久化与画像 |
-| 8. 反思自检 | 确定性规则检查数量与单位；LLM 补做原话与草稿的语义核对，不能推翻硬校验。异常值先反问，不自动猜测或改值。 | 2 基础校验；3 自检 |
-| 9. 评估体系 | 40 条标注覆盖写入、追问、只读、拒答和失败路径。分别测意图准确率、槽位 F1、工具成功率、幻觉率、端到端完成率，核对实际 SQLite 副作用。 | 4 |
-| 10. 可观测性 | 用本地脱敏日志展示一次调用链，记录耗时、token 与成本；本项目不上传 trace，远程 LangSmith 未启用。 | 4 |
+下表按**实际入口归属**标注，技术点并不意味着每套入口都完整实现；RuleClient 是离线替身，真实 DeepSeek live 未验证。指标分母与不能外推的边界见 [面试评分卡](docs/interview-scorecard.md)。
+
+| 技术点 | 业务锚点与取舍 | 主要实现归属 |
+| 1. 意图识别 | 「今天喝奶了吗」是查询，不是记录；低置信度或冲突时应澄清。 | 旧 Graph：分类/门控；harness：RuleClient 离线替身，Jev 仅白名单 guide/other hint |
+| 2. Function calling | 提取「120 mL」等结构化参数；服务端校验 schema 和业务规则。模型没有数据库凭证，参数不是执行授权。 | harness：结构化提案与严格校验；在线模型未验证 |
+| 3. MCP | Function calling 管模型提议；MCP 管应用发现/调用工具。 | 旧 Graph：授权写经 MCP stdio；harness：MCP 读工具，宿主本地事务写入 |
+| 4. Skill | 周报固化读取、聚合与覆盖说明；简单查询无需 Skill。 | 旧 Graph 与 harness：各自周报路径；harness 纳入独立评估 |
+| 5. Sub-agent | 健康顾问只基于候选证据，不做诊断。 | 旧 Graph / harness 顾问路径；非 MCP 写权限 |
+| 6. RAG | 指南有出处才答，无据拒答。 | 四个入口共用 `rag.KnowledgeInvoker`：混合检索、精排准入、三态与出处 |
+| 7. 两层记忆 | checkpoint 恢复待确认草稿；画像保存已确认默认值。 | 旧 Graph 与 harness：各自状态/画像实现，入口隔离 |
+| 8. 反思自检 | 数量和单位先经确定性规则校验；异常值先澄清。 | 旧 Graph：可选模型复核；harness：宿主/规则护栏，不声称 LLM 自检 |
+| 9. 评估体系 | 两组 40 条分母独立；具体指标定义见评分卡。 | 旧 Graph：`src.evals.run`；harness：`src.evals.harness_run`；Streamlit AppTest 独立 |
+| 10. 可观测性 | 本地脱敏链路与成本/延迟账本；远程 LangSmith 未启用。 | 旧 Graph 与 harness 各自报告/trace；P50/P95 仅本机单次观测 |
 
 ## 本地运行与验证
 
@@ -96,13 +114,17 @@ py -3.12 -m venv .venv
 
 用 `uv venv` 创建的环境也可用 `uv pip sync requirements.txt --python .venv\Scripts\python.exe` 安装锁定依赖。锁文件针对 Windows x64 / Python 3.12。
 
-### 启动本地工作台（不需要密钥）
+### 启动 Streamlit 本地工作台（不需要密钥）
 
 ```powershell
 .\.venv\Scripts\python.exe -B -m streamlit run app/streamlit_app.py --server.address 127.0.0.1
 ```
 
-也可用命令行：`.\.venv\Scripts\python.exe -B -X utf8 -m app.cli --offline`。默认上海时区；CLI 支持 `--timezone`。CLI 命令为 `/确认`、`/取消`、`/更正`、`/退出`。如需恢复同一草稿，用 `--session <启动时显示的ID>` 重启；浏览器刷新则保留网址中的会话句柄。会话句柄不是账户认证，请勿分享；仅在本机单进程演示。业务记录已确认后保持持久化，checkpoint 只留待确认草稿，完成或取消后清除。
+Streamlit 默认选「本地演示」，与自主 CLI 共用同一套 harness：多轮历史、工具循环与审批写入都在同一条链路上。用 `什么时候添加辅食？` 查看指南摘要及章节出处；用 `火星上有水吗？` 验证缺少依据时拒答。无法识别的问句会请你说明类别、数量和单位。指南索引或检索故障会单独显示「指南暂不可用」，不当作无证据。每次操作都会重新打开 runtime 并检查索引版本，暂不缓存跨轮 Chroma 客户端。
+
+页面与自主 CLI 共用 `data/runtime/harness-{offline,online}-records.sqlite3` 及同名的 context 库；旧 Graph 的 `offline-records.sqlite3` 保留为对照，不再由页面读写——旧库里已确认的记录不会出现在页面上。对话历史另存 `harness-{offline,online}-dialog.sqlite3`（只保留最近 400 条消息）：刷新页面后，网址里的会话句柄相同，页面会从该库读回历史并显示「已接续此前 N 轮对话」，接着问仍然记得上一轮说过的事。删掉这个库只会丢掉这段对话，不影响已确认的记录。
+
+旧 Graph CLI（仍用旧检索）：`.\.venv\Scripts\python.exe -B -X utf8 -m app.cli --offline`。默认上海时区；CLI 支持 `--timezone`。CLI 命令为 `/确认`、`/取消`、`/更正`、`/退出`。如需恢复同一草稿，用 `--session <启动时显示的ID>` 重启；浏览器刷新则保留网址中的会话句柄。会话句柄不是账户认证，请勿分享；仅在本机单进程演示。业务记录已确认后保持持久化，checkpoint 只留待确认草稿，完成或取消后清除。
 
 | 演示输入 | 预期结果 |
 | --- | --- |
@@ -110,7 +132,7 @@ py -3.12 -m venv .venv
 | `日记：下午散步` / `自定义：会挥手了` | 原文保留、不扩写，再等待确认 |
 | `今天喝了多少奶？` / `最近7天喝了多少奶？` | 查询本地奶量；缺记录不等于未喂养 |
 | `今天的成长记录` / `今天的日记` / `今天的自定义记录` | 查看当天对应记录 |
-| `生成周报` | 近七个自然日（含今天）、有记录天数、每日统计和记账建议；不从记录推断健康 |
+| `生成周报` | 旧 Graph：含今天及前六天，按日统计、标记漏记；harness 周报则只用最近七个已结束的自然日。两者都不从记录推断健康 |
 | `什么时候添加辅食？` / `指南：火星上有水吗？` | 前者返回指南摘要和出处；后者证据为空，拒答 |
 | `还是老样子` | 仅使用在画像里主动保存的默认奶量；未设置或版本冲突则要求重述 |
 | `刚喝了 800 毫升` | 超出演示范围，要求核对而不写入；该范围不是健康建议 |
@@ -125,11 +147,15 @@ Streamlit 的“录音”页先录制 WAV，使用 Vosk 离线识别。点击“
 
 ### 可选 DeepSeek 模式
 
-首次将 `.env.example` 复制为项目内 `.env`（已有 `.env` 则编辑而不覆盖），配置 `DEEPSEEK_API_KEY`。界面选择 DeepSeek，或在 CLI 删除 `--offline`。只输入合成文字：线上模式会向官方 API 发送分类、提参、自检所需的文字；指南问答会附上本地公开摘要以供选择。不会发送账号密钥以外的本地凭证、SQLite 记录、原始录音或整个画像。记录／画像／checkpoint 各自用独立 SQLite 文件，在线与离线也分开；远程 tracing 目前强制关闭。
+- **RuleClient**：自主 CLI 的离线确定性替身，不是 LLM；验证的是本地工具、审批、事务、检索和拒答。
+- **Mock transport**：由测试伪造 HTTP 响应，验证 OpenAI 兼容请求、异常协议拒绝和脱敏 trace，不访问真实服务，不证明模型表现。
+- **真实 DeepSeek live：未验证。** 项目有可选在线接口，本轮没有发请求。若以后单独验证，请只使用合成输入；在线模型会接收业务文本，harness 的部分决策还会看到当前工具响应。不要使用真实育儿数据。
 
-DeepSeek Function calling 只允许提出喂养参数（不注册真实写工具）；核对原话和数值、执行范围校验后，在线的第二次 LLM 语义复核只能阻断。之后，只有用户批准当前草稿，Graph 的写节点才通过 MCP stdio 发出带授权的写请求。健康顾问是独立子图，只注入读能力，所注入的 MCP client 仍受只读工具白名单限制；一般指南问答不读取宝宝数据。在线顾问仅可选已有来源 ID，输出直接引用本地审核摘要。Chroma 使用本地字符片段向量、按指南小节索引和阈值拒答，仅覆盖小型演示语料，并非通用语义或健康问答系统。
+旧 Graph 的审批后写入走受授权的 MCP stdio；这不是自主 CLI 的写入路径。Harness 中 MCP 只用于查询、周报等读操作，确认写入与撤销由本地 SQLite 事务和审计管理。健康顾问只对候选指南证据做选择，不接 MCP client，不访问宝宝记录，也不展示模型自由生成的正文。
 
-### 复现 40 条评估与一条完整 trace
+### 两套离线评估：各 40 条，分母独立
+
+**旧 Graph：**
 
 ```powershell
 # 全量离线：写入 data/runtime/eval/report.json 与 report.trace.jsonl
@@ -142,15 +168,19 @@ $trace | Select-Object case_id, run_id
 $trace.spans | Format-Table id, parent, layer, name, status, duration_ms
 ```
 
-每例使用独立 SQLite / Chroma 临时运行目录，不读取演示数据库；回归直接核对真实落库结果。JSON 报告含分母、逐例检查、耗时和成本汇总，JSONL trace 只有案例 ID、随机 run ID、白名单事件名与数值元数据，不包含原话、草稿、宝宝 ID、业务记录或密钥。两个文件都不入 Git。查看 [离线基线与修复对照](docs/eval-results.md)、[评分口径与成本模板](src/evals/report-template.md) 和 [面试讲解稿](docs/interview.md)。
+**自主 harness：**
 
-线上评估不属于本次验收。若你明确要对合成标注集发起 DeepSeek 请求，可自行配置项目 `.env`，再加 `--online`（可能计费）；如需成本估算，可提供版本化 `--rates` JSON。远程 LangSmith tracing 保持关闭。
+```powershell
+.\.venv\Scripts\python.exe -B -X utf8 -m src.evals.harness_run
+# 可选：导出 JSON 到新的运行报告文件，不覆盖已有文件
+.\.venv\Scripts\python.exe -B -X utf8 -m src.evals.harness_run --output data/runtime/harness-eval-final.json
+```
 
-### 已验证与未验证
-
-回归覆盖实际 MCP 动态发现、SQLite checkpoint 重开、版本冲突、周报、Chroma 引用/拒答、音频适配器与脱敏 trace。40 条是用于开发回归的合成样本，不是独立测试集，也未人工核验开放问答。当前工作区已安装并成功加载 Vosk 模型；麦克风效果建议录屏前按设备试一次。未使用真实 DeepSeek 密钥。
+两套评估都使用合成开发回归样本，每例隔离 SQLite / Chroma；报告与脱敏 trace 不入 Git。P50/P95 是本机单次观测，不是 SLO。结果分别见 [旧 Graph 评估](docs/eval-results.md) 和 [自主 harness 评估](docs/harness-eval-results.md)，不合并分母、不外推线上准确率。在线 DeepSeek、真实浏览器录音、可选 BGE-M3 和 Cross-Encoder 权重不在本轮验收范围；另见 [面试讲解稿](docs/interview.md)、[审查问题闭环表](docs/review-closure.md) 和 [Harness 覆盖对照](docs/harness-coverage.md)。
 
 ## 演示录屏计划（尚未录制）
+
+演示资产：[模块索引（面试导航）](docs/modules/README.md) · [文件地图（逐文件说明）](docs/file-map.md) · [离线 CLI 面试脚本](docs/demo-script.md) · [实际运行证据](docs/demo-evidence-20261126.md) · [录屏前 PowerShell 自检](scripts/verify_interview_demo.ps1) · [面试评分卡](docs/interview-scorecard.md) · [审查闭环表](docs/review-closure.md) · [Harness 覆盖对照](docs/harness-coverage.md) · [项目结构与导航](docs/project-structure.md) · [RAG 可视化说明](docs/rag-lab.md)。
 
 1. 输入「刚喝了 120 毫升」，展示结构化草稿和确认回显；先取消并验证没有新增，再提交并查到新记录。
 2. 用「还是老样子」对比有已确认默认值与无默认值时的行为；再演示异常值被拦住。
@@ -163,5 +193,7 @@ $trace.spans | Format-Table id, parent, layer, name, status, duration_ms
 2. **最小文字闭环**：DeepSeek、混合意图、参数提取、一个喂养写工具和一个查询工具、确认与本地 SQLite。
 3. **补齐能力**：MCP、周报、只读健康顾问、指南 RAG、两层记忆、反思自检、Streamlit 与录音入口。
 4. **评估与讲解**：40 条标注集、指标、脱敏 trace 或日志、成本延迟账本、面试讲解和失败复盘。
+
+5. **自主 CLI 与统一 RAG**：本地 harness、宿主授权与审计、单套检索链路、独立 40 条离线评估；协议有 mock 覆盖，DeepSeek live 未验证。
 
 每阶段结束先验证并停下，不自动进入下一阶段。

@@ -120,7 +120,7 @@ def _score(case: dict, actual: dict, outcome: dict, spans: list[dict], writes_ok
     tools_ok = Counter(item["name"] for item in called) == planned and succeeded == planned
     status_ok = outcome["status"] == expected["status"]
     text = outcome["text"]
-    citations = [item["source_id"] for item in outcome.get("evidence", [])]
+    citations = [item.get("citation") or item["source_id"] for item in outcome.get("evidence", [])]
     citations_ok = citations == expected["citations"]
     exact = expected.get("exact")
     text_ok = (exact is None or exact == text) and all(fragment in text for fragment in expected["contains"])

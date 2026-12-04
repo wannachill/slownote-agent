@@ -1,4 +1,6 @@
 """CLI、Streamlit 和 MCP 共享路径与能力配置；不搜索父目录或连接云数据库。"""
+import logging
+import os
 from contextlib import ExitStack, contextmanager
 from typing import Iterator
 
@@ -16,6 +18,7 @@ from src.tools.sqlite_feeding import open_feeding_tools
 
 from src.paths import ROOT, project_path, validate_runtime_path
 
+LOGGER = logging.getLogger(__name__)
 DEEPSEEK_URL = "https://api.deepseek.com"
 
 
@@ -35,7 +38,15 @@ def _build_model(stack: ExitStack, offline: bool, settings: dict):
 
 @contextmanager
 def open_runtime(*, offline: bool, namespace: str = "") -> Iterator[tuple[TextAgent, SQLiteProfileStore]]:
-    """默认仅演示数据；测试可以使用独立本地命名空间。"""
+    """所有入口共用同一套检索：指南分有据、无据、不可用三态，不可用不冒充无据。"""
+    from rag import KnowledgeInvoker
+    from rag.invoke import InvocationResult
+    from rag.rerank import DEFAULT_LEXICAL_THRESHOLD, get_reranker
+
+    try:
+        reranker = get_reranker(min_score=float(os.environ.get("SLOWNOTE_RAG_LEXICAL_THRESHOLD", DEFAULT_LEXICAL_THRESHOLD)))
+    except ValueError:
+        raise ValueError("SLOWNOTE_RAG_LEXICAL_THRESHOLD 必须为 [0, 1] 内的有限数值。") from None
     if namespace and (not namespace.isascii() or not namespace.replace("-", "").replace("_", "").isalnum()):
         raise ValueError("invalid namespace")
     with ExitStack() as stack:
@@ -57,12 +68,19 @@ def open_runtime(*, offline: bool, namespace: str = "") -> Iterator[tuple[TextAg
         saver = stack.enter_context(open_checkpointer(files["checkpoints"]))
         profiles = SQLiteProfileStore(files["profiles"])
         read = LocalMcpReadTools(files["records"], ROOT)
-        advisor = HealthAdvisor(readonly=read, select=decision)
-        # Lazy RAG import reduces startup time for notes and queries.
-        def search(question: str):
-            from src.rag.retrieval import LocalGuides
+        advisor = HealthAdvisor(select=decision)
 
-            return LocalGuides(chroma, project_path("data/guides")).search(question)
+        def guide_search(question: str) -> InvocationResult:
+            # 每次指南轮检查索引版本；读记录、预览和确认不依赖 Chroma 可用。
+            try:
+                with KnowledgeInvoker(corpus_dir=project_path("data/guides"), chroma_dir=chroma,
+                                      reranker=reranker) as invoker:
+                    invoker.index()
+                    return invoker.invoke(question)
+            except Exception:
+                LOGGER.warning("runtime.guide_index_unavailable")
+                return InvocationResult("unavailable")
+
         services = RuntimeServices(model=model, read=read, write=LocalMcpWriteTools(read), profiles=profiles,
-                                   search=search, advisor=advisor, reflect=decision)
+                                   advisor=advisor, reflect=decision, guide_search=guide_search)
         yield TextAgent(services, saver=saver), profiles

@@ -4,7 +4,6 @@ import unittest
 import wave
 from datetime import datetime
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -14,6 +13,11 @@ from src.graph.state import TurnInput
 from src.paths import ROOT, validate_runtime_path
 from src.runtime import open_runtime
 from src.tools.mcp_client import LocalMcpReadTools, LocalToolError
+
+try:
+    from .support import temp_namespace
+except ImportError:
+    from support import temp_namespace
 
 
 def turn(text: str, *, source="text") -> TurnInput:
@@ -26,7 +30,7 @@ class StageThreeTests(unittest.TestCase):
     def setUpClass(cls):
         runtime = validate_runtime_path("data/runtime/test-sentinel").parent
         runtime.mkdir(parents=True, exist_ok=True)
-        cls.tmp = TemporaryDirectory(prefix="qa-", dir=runtime)
+        cls.tmp = temp_namespace("qa-", root=runtime)
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.ns = Path(cls.tmp.name).name
 

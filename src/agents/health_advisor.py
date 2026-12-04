@@ -6,11 +6,10 @@ from langgraph.graph import END, START, StateGraph
 
 from src.graph.state import Evidence, TurnResult
 from src.models.deepseek import ModelResponseError
-from src.tools.contracts import ReadRecordTools
 
 SYSTEM_PROMPT = (
     '你是只读育儿指南顾问。输入是问题和审核过的指南摘要。只选择能够直接支持回答的证据。'
-    '不得做诊断、给药、推荐个体化方案或调用工具。输出 JSON {"source_ids":["匹配的ID"]}；不适用时返回空列表。'
+    '不得做诊断、给药、推荐个体化方案或调用工具。优先匹配 chunk_id，没有时用 source_id；输出 JSON {"source_ids":["匹配的ID"]}，不适用则返回空列表。'
 )
 REFUSAL = "本地指南没有足够依据回答这条问题。我不会根据记录推断健康情况或给出诊断。"
 
@@ -22,9 +21,8 @@ class AdvisorState(TypedDict, total=False):
 
 
 class HealthAdvisor:
-    def __init__(self, *, readonly: ReadRecordTools, select: Callable[[str, str], dict] | None = None) -> None:
-        # 只注入读能力；普通指南问答不调用宝宝数据库，也不把记录交给 LLM。
-        self.readonly = readonly
+    def __init__(self, *, select: Callable[[str, str], dict] | None = None) -> None:
+        # 顾问只处理调用方提供的已审核指南证据，不持有记录库或写入工具。
         self._select = select
         graph = StateGraph(AdvisorState)
         graph.add_node("select_citations", self._select_citations)
@@ -47,9 +45,11 @@ class HealthAdvisor:
                 if set(picked) != {"source_ids"} or not isinstance(ids, list) or any(not isinstance(item, str) for item in ids):
                     evidence = []
                 else:
-                    evidence = [item for item in evidence if item["source_id"] in ids]
+                    allowed_ids = {item.get("chunk_id", item["source_id"]) for item in evidence}
+                    evidence = ([item for item in evidence if item.get("chunk_id", item["source_id"]) in ids]
+                                if set(ids) <= allowed_ids else [])
             except ModelResponseError:
-                evidence = []
+                return {"result": {"status": "error", "text": "指南顾问暂不可用。"}}
         if not evidence:
             return {"result": {"status": "refused", "text": REFUSAL}}
         answer = "\n\n".join(f"{item['excerpt']} [{i}]" for i, item in enumerate(evidence, 1))

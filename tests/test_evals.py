@@ -3,14 +3,18 @@ import json
 import unittest
 from decimal import Decimal
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import httpx
 from openai import OpenAI
 
+try:
+    from .support import temp_namespace
+except ImportError:
+    from support import temp_namespace
+
 from src.evals.run import _score, evaluate, ratio, slot_counts
-from src.models.deepseek import DeepSeekTurnModel, ModelResponseError
+from src.models.deepseek import DeepSeekTurnModel
 from src.observability.ledger import PriceRates, capture, span, usage_summary
 from src.paths import ROOT, validate_runtime_path
 
@@ -35,7 +39,7 @@ class EvalMetricTests(unittest.TestCase):
         self.assertEqual(len({case["id"] for case in cases}), 40)
         runtime = validate_runtime_path("data/runtime/sentinel").parent
         runtime.mkdir(exist_ok=True)
-        with TemporaryDirectory(dir=runtime) as tmp:
+        with temp_namespace('eval-case-', root=runtime) as tmp:
             report = Path(tmp) / "qa.json"
             results = evaluate(dataset, report, only=("SN-01",))
             self.assertEqual(results["task_completion_rate"], 1)

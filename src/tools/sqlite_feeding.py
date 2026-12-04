@@ -2,7 +2,7 @@
 
 import hmac
 import sqlite3
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Iterator
@@ -49,7 +49,8 @@ class SQLiteFeedingTools:
             """)
             self._db.execute("CREATE INDEX IF NOT EXISTS other_by_baby_time ON other_records (baby_id, kind, occurred_at_utc)")
 
-    def save_record(self, baby_id: str, draft: RecordDraft, *, turn_id: str, confirmation_token: str) -> RecordRow:
+    def save_record(self, baby_id: str, draft: RecordDraft, *, turn_id: str, confirmation_token: str,
+                    in_transaction: bool = False) -> RecordRow:
         """内部写工具：确认授权由图验证。这里复核草稿版本，并用该版本做幂等键。"""
         if not baby_id or not turn_id or validate_draft(draft)["status"] != "pass":
             raise RecordRejected("invalid draft")
@@ -57,12 +58,15 @@ class SQLiteFeedingTools:
         if not hmac.compare_digest(version, confirmation_token):
             raise RecordRejected("draft version mismatch")
         record_id = f"{'feed' if draft['kind'] == 'feeding' else draft['kind']}-{version}"
+        if in_transaction and not self._db.in_transaction:
+            raise RuntimeError("external transaction required")
+        transaction = nullcontext() if in_transaction else self._db
         if draft["kind"] != "feeding":
-            with self._db:
+            with transaction:
                 self._db.execute("INSERT INTO other_records VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(record_id) DO NOTHING",
                                  (record_id, baby_id, _utc(draft["occurred_at"]), draft["kind"], draft.get("value"), draft.get("unit"), draft.get("note")))
             return {"record_id": record_id, "draft": draft}
-        with self._db:
+        with transaction:
             self._db.execute("""
                 INSERT INTO feeding_records (record_id, baby_id, occurred_at_utc, amount_ml)
                 VALUES (?, ?, ?, ?) ON CONFLICT(record_id) DO NOTHING
@@ -104,16 +108,20 @@ class SQLiteFeedingTools:
             }} for record_id, timestamp, amount in rows
         ]
 
-    def delete_record(self, record_id: str) -> bool:
+    def delete_record(self, record_id: str, *, baby_id: str | None = None, in_transaction: bool = False) -> bool:
         """撤销：仅按精确 record_id 删除，不接受自然语言或模糊条件。
 
         调用方（审计层）负责先定位条目并确认，这里只做确定性删除。
         """
         if not record_id:
             return False
-        with self._db:
-            a = self._db.execute("DELETE FROM feeding_records WHERE record_id=?", (record_id,)).rowcount
-            b = self._db.execute("DELETE FROM other_records WHERE record_id=?", (record_id,)).rowcount
+        if in_transaction and not self._db.in_transaction:
+            raise RuntimeError("external transaction required")
+        where = "record_id=? AND baby_id=?" if baby_id is not None else "record_id=?"
+        args = (record_id, baby_id) if baby_id is not None else (record_id,)
+        with (nullcontext() if in_transaction else self._db):
+            a = self._db.execute(f"DELETE FROM feeding_records WHERE {where}", args).rowcount
+            b = self._db.execute(f"DELETE FROM other_records WHERE {where}", args).rowcount
         return (a + b) > 0
 
     def summarize_records(self, baby_id: str, request: ReadRequest) -> RecordStats:

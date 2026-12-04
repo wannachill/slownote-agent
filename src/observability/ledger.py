@@ -10,7 +10,30 @@ from uuid import uuid4
 
 from langgraph.errors import GraphInterrupt
 
-NAMES = frozenset({
+HARNESS_TOOLS = frozenset({'query_records', 'retrieve_guide', 'weekly_report', 'propose_record', 'commit_record', 'undo_last'})
+CODES = frozenset({
+    'done', 'needs_confirmation', 'needs_clarification', 'refused', 'rejected', 'cancelled',
+    'ok', 'not_allowed', 'invalid_arguments', 'tool_failed', 'invalid_window', 'draft_rejected', 'draft_mismatch',
+    'not_approved', 'checkpoint_conflict', 'profile_conflict', 'no_undo', 'grounded', 'no_evidence',
+    'guides_unavailable', 'guide_advisor_unavailable', 'draft_pending', 'profile_unavailable', 'no_profile_default',
+    'invalid_profile', 'invalid_confirmation', 'repreview_required', 'no_pending', 'checkpoint_failed',
+    'model_failed', 'ungrounded_response', 'tool_limit', 'max_turns', 'unknown', 'context_over_budget',
+    'route_selected', 'route_abstain', 'route_unavailable',
+    'scope_write', 'scope_read', 'scope_report', 'scope_guide', 'scope_multi', 'scope_open',
+    'empty_decision', 'full', 'compact', 'recent_only', 'minimal',
+    # 摘要的来路：落盘命中后是延长、还是因为饱和/失效整段重算。只读 level 看不出区别，
+    # 而「为什么这轮的摘要换了」正是排查上下文漂移时要回答的第一个问题。
+    'compact_fresh', 'compact_extended', 'compact_reused',
+    # 观测的体积处理：clipped 是产生时封顶，masked 是变旧后换占位符。两者都改模型看到的
+    # 证据量，不记一笔就没法解释「模型为什么又调了一次同一个工具」。
+    'obs_clipped', 'obs_masked',
+})
+NAMES = HARNESS_TOOLS | frozenset({
+    'harness_turn', 'harness_confirm', 'harness_undo', 'harness_default', 'harness_rule', 'harness_decide',
+    'harness_tool_gate', 'harness_tool_validate', 'harness_tool_feedback', 'unknown_tool', 'guide_advisor',
+    'harness_completion',
+    'harness_guide_fast_route', 'harness_tool_scope', 'harness_tool_scope_expand', 'harness_context',
+    'harness_observation',
     "handle_turn", "resume_confirmation", "accept_input", "load_context", "classify_intent", "plan_route",
     "propose_record", "review_draft", "confirm_draft", "persist_record", "query_records", "generate_weekly_report",
     "retrieve_guidance", "consult_health_advisor", "refuse_without_evidence", "compose_reply", "emit_run_summary",
@@ -18,6 +41,16 @@ NAMES = frozenset({
 })
 _CURRENT: ContextVar["RunTrace | None"] = ContextVar("run_trace", default=None)
 _PARENT: ContextVar[int | None] = ContextVar("parent_span", default=None)
+_ROUND: ContextVar[int | None] = ContextVar("decision_round", default=None)
+
+
+@contextmanager
+def decision_round(number: int) -> Iterator[None]:
+    token = _ROUND.set(number if type(number) is int and 1 <= number <= 6 else None)
+    try:
+        yield
+    finally:
+        _ROUND.reset(token)
 
 
 @dataclass
@@ -36,9 +69,11 @@ def capture(*, observe: Callable[[str, dict], None] | None = None) -> Iterator[R
     trace = RunTrace(observe=observe)
     current = _CURRENT.set(trace)
     parent = _PARENT.set(None)
+    round_token = _ROUND.set(None)
     try:
         yield trace
     finally:
+        _ROUND.reset(round_token)
         _PARENT.reset(parent)
         _CURRENT.reset(current)
 
@@ -52,6 +87,10 @@ class Span:
     def status(self, status: str) -> None:
         if self._event is not None and status in {"ok", "error", "clarify", "refused", "cancelled", "interrupted"}:
             self._event["status"] = status
+
+    def code(self, code: str) -> None:
+        if self._event is not None:
+            self._event["code"] = code if code in CODES else "unknown"
 
     def usage(self, usage) -> None:
         if self._event is None or usage is None:
@@ -70,9 +109,11 @@ def span(name: str, layer: str) -> Iterator[Span]:
     if trace is None:
         yield Span()
         return
-    if name not in NAMES or layer not in {"entry", "graph", "mcp", "model"}:
+    if name not in NAMES or layer not in {"entry", "graph", "mcp", "model", "harness", "tool"}:
         raise ValueError("unknown trace event")
     event = {"id": len(trace.spans) + 1, "parent": _PARENT.get(), "layer": layer, "name": name, "status": "ok"}
+    if (number := _ROUND.get()) is not None:
+        event["round"] = number
     trace.spans.append(event)
     token = _PARENT.set(event["id"])
     start = perf_counter_ns()
@@ -97,7 +138,7 @@ def observe_update(name: str, update: dict) -> None:
 
 def status_from_result(result: dict) -> str:
     return {"needs_confirmation": "interrupted", "needs_clarification": "clarify", "refused": "refused",
-            "cancelled": "cancelled", "error": "error"}.get(result.get("status"), "ok")
+            "cancelled": "cancelled", "error": "error", "rejected": "error"}.get(result.get("status"), "ok")
 
 
 @dataclass(frozen=True)

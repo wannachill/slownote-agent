@@ -33,3 +33,6 @@ Thumbs.db
 
 # Local design inspection
 .taste-skill/
+
+# Local assistant session logs (never part of the project)
+.workbuddy/
