@@ -92,6 +92,14 @@
 
 **同目录并发首开（CLI / Streamlit）**：两个进程若同时构造 Chroma `PersistentClient`，可能撞上 SQLite 首次迁移。`rag/store.py` 用同一索引目录下的 `.init.lock` 串行化 client 构造；关闭句柄即释放锁，但锁文件常驻，等待者与后来者因此始终锁同一个文件。打开锁文件遇到共享冲突时，退避重试预算约 2 秒；Windows 的字节锁等待约 10 秒，二者是不同阶段，并非整个初始化的统一上限（POSIX 的 `flock` 未设置超时）。任一阶段的超时均以 `ChromaInitLockTimeout` 表示：Harness 当轮返回 `guides_unavailable`（「本地指南暂不可用」），不是 `no_evidence`；该失败不缓存，CLI 无需重启，下一轮指南提问可重试。隔离回归仅验证了两个入口同时首开空索引时均能返回出处、第三进程能独立回读，以及 Windows 上 CLI 锁超时后释放锁可恢复；不代表已验证高并发。
 
+**已知限制**（下表每条都实测过，不是推测）：
+
+| 限制 | 实际后果 |
+|---|---|
+| `is_chroma_sharing_error()` 分不清「瞬时冲突」与「永久拒绝」 | 判据是 `errno == EACCES` 或 `winerror == 32`，但本机 Python 3.12 的 `Path.open` 把「两进程抢建同一文件」和「ACL 拒绝写入」都抛成 `PermissionError(errno=13, winerror=None)`——原生 Win32 能给出 `32` 与 `5` 的区别，经过 `open()` 就丢了。所以索引目录真的没有写权限时，也会走满约 2 秒退避再降级：不会崩、不会死循环（超时不缓存），但每次提问都要白等一次。要彻底分开得绕开 `open()` 直接调 Win32 `CreateFile` 拿 `winerror`，当前没做。 |
+| 锁只覆盖 client 构造，不覆盖索引写入 | `.init.lock` 串行化的是 `PersistentClient` 构造与 SQLite 首次迁移；`rebuild()` 的 upsert 在锁外，并发重建靠「先写 → 回读校验 → 再置 `ready`」加 `load()` 的复查兜底，不是互斥。这也是半成品索引不会被用到的原因，但不等于两进程同时重建是安全的。 |
+| POSIX `flock` 未设超时 | Linux/macOS 上若持锁进程一直不释放，等待者会永久阻塞（Windows 的 `LK_LOCK` 有约 10 秒上限）。当前只在 Windows 上运行与验证，这一格属于未验证的跨平台空缺。 |
+
 ## 6. 指标与现状
 
 | 项 | 值 |
