@@ -1,6 +1,6 @@
 # 06 · 检索与溯源（RAG）
 
-> **状态：已实现（演示规模）** ｜ 代码：`rag/`（924 行 / 8 文件）、`app/rag_lab.py` ｜ 验证：`tests/test_rag.py`、`tests/test_rag_lab.py`
+> **状态：已实现（演示规模）** ｜ 代码：`rag/`（984 行 / 8 文件）、`app/rag_lab.py` ｜ 验证：`tests/test_rag.py`、`tests/test_rag_lab.py`
 
 ## 0. 速览（面试先看这一屏）
 
@@ -93,22 +93,25 @@
 | 失败模式 | 当前行为 | 可观测 |
 |---|---|---|
 | 索引不完整 / 半成品 | `ready` 标记未置位则不使用 | 是 |
-| 语料变更 | 指纹变化，旧集合不复用（但旧集合也不删除，见下文已知限制） | 是 |
+| 语料变更 | 指纹变化时构建新版本；回退到仍保留的 `ready` 版本时可直接复用 | 是 |
 | Chroma 段读取失败 | 抛错 → `unavailable` | 是（stage 名） |
 | 精排返回非有限值 | 判非法 → `unavailable` | 是 |
 | 语料目录缺失 | 启动即 `ValueError` | 是 |
 | 门槛过高 / 查询过短导致全拒 | `no_evidence`；对话层只给固定拒答，控制台才能看出与门槛的差距 | 是 |
 
-**同目录并发首开（CLI / Streamlit）**：两个进程若同时构造 Chroma `PersistentClient`，可能撞上 SQLite 首次迁移。`rag/store.py` 用同一索引目录下的 `.init.lock` 串行化 client 构造；关闭句柄即释放锁，但锁文件常驻，等待者与后来者因此始终锁同一个文件。打开锁文件遇到共享冲突时，退避重试预算约 2 秒；Windows 的字节锁等待约 10 秒，二者是不同阶段，并非整个初始化的统一上限（POSIX 的 `flock` 未设置超时）。任一阶段的超时均以 `ChromaInitLockTimeout` 表示：Harness 当轮返回 `guides_unavailable`（「本地指南暂不可用」），不是 `no_evidence`；该失败不缓存，CLI 无需重启，下一轮指南提问可重试。隔离回归仅验证了两个入口同时首开空索引时均能返回出处、第三进程能独立回读，以及 Windows 上 CLI 锁超时后释放锁可恢复；不代表已验证高并发。
+**同目录并发锁（CLI / Streamlit）**：`.init.lock` 既串行化 Chroma 首开时的 SQLite 迁移，也串行化集合的构建、回读与回收。先取得 client，再持同一把锁完成 `rebuild → load`，避免嵌套加锁；`vectors` 懒加载也持锁回读。已有向量载入内存后，检索不再持有集合对象，不会因旧集合随后被删除而中断。关闭句柄即释放锁，锁文件常驻，确保各进程锁的是同一个文件。
 
-**已知限制**（下表每条都实测过，不是推测）：
+打开锁文件时，针对判为共享冲突的错误有约 2 秒的退避预算；Windows 的字节锁另有约 10 秒等待上限（POSIX `flock` 未设超时）。两者并非整个初始化的统一上限；若构建较慢，同目录的另一个进程仍可能等锁超时。首开或建索引等锁超时会抛 `ChromaInitLockTimeout`，Harness 当轮返回 `guides_unavailable`（「本地指南暂不可用」）而非 `no_evidence`，且不会缓存该次初始化失败，CLI 下轮可重试。
+
+**回归边界**：`tests/test_streamlit_rag.py::SharedChromaInitializationTests` 验证 CLI 与 Streamlit 同时首开空索引均能返回出处、第三进程能独立回读，以及 Windows 上 CLI 超时后释放锁可恢复。`tests/test_rag.py::test_cross_process_prune_waits_for_index_and_lazy_readback` 对 `index()` 与 `vectors` 各跑一次双进程回归：读方回读期间另一进程拿不到目录锁，之后旧集合实际删除，读方仍可用内存向量。这不是高并发压测。
+
+**集合回收与已知限制**：
 
 | 限制 | 实际后果 |
 |---|---|
-| `is_chroma_sharing_error()` 分不清「瞬时冲突」与「永久拒绝」 | 判据是 `errno == EACCES` 或 `winerror == 32`，但本机 Python 3.12 的 `Path.open` 把「两进程抢建同一文件」和「ACL 拒绝写入」都抛成 `PermissionError(errno=13, winerror=None)`——原生 Win32 能给出 `32` 与 `5` 的区别，经过 `open()` 就丢了。所以索引目录真的没有写权限时，也会走满约 2 秒退避再降级：不会崩、不会死循环（超时不缓存），但每次提问都要白等一次。要彻底分开得绕开 `open()` 直接调 Win32 `CreateFile` 拿 `winerror`，当前没做。 |
-| 锁只覆盖 client 构造，不覆盖索引写入 | `.init.lock` 串行化的是 `PersistentClient` 构造与 SQLite 首次迁移；`rebuild()` 的 upsert 在锁外，并发重建靠「先写 → 回读校验 → 再置 `ready`」加 `load()` 的复查兜底，不是互斥。这也是半成品索引不会被用到的原因，但不等于两进程同时重建是安全的。 |
+| 锁错误分类器仍可能把永久拒绝当作瞬时冲突 | `Path.open` 的异常字段可能相同，当前仍按 `EACCES` 或 `winerror == 32` 重试，永久拒绝可能走完约 2 秒预算。目录级禁建可用同目录新文件区分：实测既有文件仍能以 `a+b` 打开，而新建失败。但探针不能排除锁文件自身的 ACL 拒绝，因此本轮不引入探针。 |
 | POSIX `flock` 未设超时 | Linux/macOS 上若持锁进程一直不释放，等待者会永久阻塞（Windows 的 `LK_LOCK` 有约 10 秒上限）。当前只在 Windows 上运行与验证，这一格属于未验证的跨平台空缺。 |
-| 旧版本集合不回收 | 集合名带语料指纹（`baby_guides_v2_<hash前40位>`），语料一变就换新集合，但 `rag/` 里没有任何 `delete_collection`——旧集合留在 chroma 里只增不减。4 个切片下无害，接真实语料前必须补一条「删除非当前版本的集合」，否则磁盘会随语料改动线性增长。 |
+| 旧版本集合回收（已实现） | 只处理 `baby_guides_v2_` 集合。新版本写入并回读校验后，同时写入 `ready=True` 与 `built_at`，再在锁内回收；复用已就绪版本和只读 `load()` 不触发回收。当前版永不删，其他版本按 `built_at` 保留最近 1 个；只删有有效时间戳且超过 120 秒的其余版本。其他前缀、无有效时间戳或仍在宽限期内的集合保留，所以总数不保证恒为 2。回收是尽力而为，异常只记 `rag.guide_index_prune_failed`，不阻断索引。 |
 
 ## 6. 指标与现状
 
@@ -118,7 +121,7 @@
 | 向量后端 | hash-512 |
 | 精排器 | lexical-coverage，默认门槛 0.68 |
 | harness 40 条中 RAG 相关 | 引用与拒答断言通过 |
-| 单测 | 全量 269 项通过，其中 RAG 12 项 + 控制台 15 项 |
+| 单测 | 全量 272 项通过，其中 RAG 15 项 + 控制台 15 项 |
 
 **未验证**：recall@k、MRR、拒答准确率。当前语料太小，算这些指标没有统计意义——所以我不算，也不宣称。
 

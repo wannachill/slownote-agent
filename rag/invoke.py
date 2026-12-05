@@ -123,8 +123,7 @@ class KnowledgeInvoker:
     def index(self) -> int:
         """构建或复用精确版本；失败抛给装配层，不能标记半成品为可用。"""
         self._chunks = self._vecs = None
-        count = self.store.rebuild(self.chunks, self.backend)
-        self._vecs = self.store.load(self.chunks, self.backend)
+        count, self._vecs = self.store.rebuild_and_load(self.chunks, self.backend)
         return count
 
     def invoke(self, question: str) -> InvocationResult:

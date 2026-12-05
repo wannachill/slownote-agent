@@ -1,12 +1,15 @@
 """离线回归：能召回、能拒答、出处正确，且索引失败不会冒充无证据。"""
 
+import errno
 import logging
+import multiprocessing
+import os
 import tempfile
 from types import SimpleNamespace
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, PropertyMock, patch
 
 from rag import (
     KnowledgeInvoker, RAGStore, chunk_document, chunk_text,
@@ -19,6 +22,53 @@ try:
     from .support import temp_namespace
 except ImportError:
     from support import temp_namespace
+
+
+def _load_during_prune(index_dir, chunks, mode, reading, writer_checked, pruned) -> None:
+    check = unittest.TestCase()
+    with KnowledgeInvoker(corpus_dir=index_dir, chroma_dir=index_dir) as invoker:
+        read = invoker.store._load
+
+        def pause_before_load(*args):
+            reading.set()
+            check.assertTrue(writer_checked.wait(20), "回收进程未在回读窗口探测目录锁")
+            return read(*args)
+
+        with patch.object(KnowledgeInvoker, "chunks", new_callable=PropertyMock, return_value=chunks), \
+                patch.object(invoker.store, "_load", side_effect=pause_before_load):
+            if mode == "index":
+                check.assertEqual(invoker.index(), len(chunks), "复用版本时回读不完整")
+            vectors = invoker.vectors
+            check.assertEqual(len(vectors), len(chunks), "读取的向量数必须等于切片数")
+            check.assertTrue(pruned.wait(30), "等待旧版本实际删除超时")
+            check.assertIs(invoker.vectors, vectors, "旧集合被删后必须仍能使用内存向量")
+
+
+def _prune_during_load(index_dir, chunks, old_name, current_names, reading, writer_checked, pruned) -> None:
+    check = unittest.TestCase()
+    check.assertTrue(reading.wait(30), "读方未到达回读临界区")
+    with (index_dir / ".init.lock").open("r+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            acquire = lambda: msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            acquire = lambda: fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with check.assertRaises(OSError, msg="读方回读时，写方不应拿到同一把目录锁") as blocked:
+            acquire()
+        check.assertIn(blocked.exception.errno, (errno.EACCES, errno.EAGAIN), "必须是锁竞争，而非其他 I/O 故障")
+    writer_checked.set()
+    store = RAGStore(index_dir)
+    try:
+        store.rebuild(chunks, HashEmbedding())
+        names = {collection.name for collection in store._get_client().list_collections()}
+        check.assertNotIn(old_name, names, "向量载入后，已过宽限期的旧版本应当实际删除")
+        check.assertEqual(names, current_names, "删除后只应保留当前版和最近一个旧版")
+        pruned.set()
+    finally:
+        store.close()
 
 
 class RagTests(unittest.TestCase):
@@ -176,6 +226,73 @@ class RagTests(unittest.TestCase):
         self.assertEqual(len(store.load(chunks, self.backend)), 2)
         store.rebuild(changed, self.backend)
         self.assertEqual(len(store.load(changed, self.backend)), 1)
+
+    def test_prunes_only_superseded_guide_collections(self) -> None:
+        store = RAGStore(self.chroma_dir)
+        self.addCleanup(store.close)
+        client = store._get_client()
+        # 给无关集合也写旧时间戳，验证保留靠前缀而不是恰好没有时间戳。
+        client.get_or_create_collection("unrelated_collection", metadata={"built_at": 1.0}, embedding_function=None)
+        names = []
+        for i, chunk in enumerate(self.chunks() + [replace(self.chunks()[0], text="第三版合成指南文字。")]):
+            with patch("rag.store.time", return_value=1000.0 + i * 121):
+                store.rebuild([chunk], self.backend)
+            names.append(store._version([chunk], self.backend)[0])
+        remaining = {collection.name for collection in client.list_collections()}
+        self.assertEqual(remaining, {names[1], names[2], "unrelated_collection"}, "应保留当前版、上一个版本及无关集合")
+        metadata = client.get_collection(names[2], embedding_function=None).metadata
+        self.assertIs(metadata["ready"], True, "当前版必须已经 ready")
+        self.assertEqual(metadata["built_at"], 1242.0, "当前版必须记下发布时间")
+
+    def test_prune_keeps_versions_without_build_time_or_inside_grace_period(self) -> None:
+        store = RAGStore(self.chroma_dir)
+        self.addCleanup(store.close)
+        client = store._get_client()
+        for name, metadata in (("baby_guides_v2_legacy", None),
+                               ("baby_guides_v2_fresh", {"built_at": 881.0}),
+                               ("baby_guides_v2_previous", {"built_at": 900.0})):
+            client.get_or_create_collection(name, metadata=metadata, embedding_function=None)
+        with patch("rag.store.time", return_value=1000.0):
+            store.rebuild(self.chunks(), self.backend)
+        remaining = {collection.name for collection in client.list_collections()}
+        self.assertIn("baby_guides_v2_legacy", remaining, "没有 built_at 的旧集合不能回收")
+        self.assertIn("baby_guides_v2_fresh", remaining, "未满 120 秒的集合即使不是上一版也不能回收")
+
+    def test_cross_process_prune_waits_for_index_and_lazy_readback(self) -> None:
+        old, previous = ([chunk] for chunk in self.chunks())
+        current = [replace(old[0], text="第三版合成指南文字。")]
+        spawn = multiprocessing.get_context("spawn")
+        for mode in ("index", "lazy"):
+            with self.subTest(mode=mode):
+                index_dir = self.chroma_dir / mode
+                seeded = RAGStore(index_dir)
+                try:
+                    for chunks, built_at in ((old, 1.0), (previous, 2.0)):
+                        with patch("rag.store.time", return_value=built_at):
+                            seeded.rebuild(chunks, self.backend)
+                finally:
+                    seeded.close()
+                old_name = seeded._version(old, self.backend)[0]
+                kept = {seeded._version(chunks, self.backend)[0] for chunks in (previous, current)}
+                events = tuple(spawn.Event() for _ in range(3))
+                processes = (
+                    spawn.Process(target=_load_during_prune, name=f"reader-{mode}",
+                                  args=(index_dir, old, mode, *events)),
+                    spawn.Process(target=_prune_during_load, name=f"pruner-{mode}",
+                                  args=(index_dir, current, old_name, kept, *events)),
+                )
+                try:
+                    for process in processes:
+                        process.start()
+                    for process in processes:
+                        process.join(timeout=60)
+                        self.assertEqual(process.exitcode, 0, f"{process.name} 失败或超时")
+                finally:
+                    for process in processes:
+                        if process.pid is not None and process.is_alive():
+                            process.kill()
+                            process.join(timeout=10)
+                        process.close()
 
     def test_missing_index_and_retrieval_errors_are_sanitized(self) -> None:
         inv = self.invoker()

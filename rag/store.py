@@ -6,14 +6,23 @@
 import errno
 import hashlib
 import json
+import logging
+import math
 import os
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
-from time import monotonic, sleep
-from typing import BinaryIO, Sequence
+from time import monotonic, sleep, time
+from typing import BinaryIO, Iterator, Sequence
 
 from .embedding import EmbeddingBackend, embed_chunks, validate_vectors
 from .types import Chunk
+
+
+LOGGER = logging.getLogger(__name__)
+_GUIDE_COLLECTION_PREFIX = "baby_guides_v2_"
+KEEP_PREVIOUS_VERSIONS = 1
+_PRUNE_GRACE_SECONDS = 120
 
 
 class ChromaInitLockTimeout(TimeoutError):
@@ -47,31 +56,36 @@ class RAGStore:
         self.chroma_dir = Path(chroma_dir)
         self._client = None
 
+    @contextmanager
+    def _directory_lock(self) -> Iterator[None]:
+        """串行化同目录的 SQLite 首开迁移及集合构建、回读和回收。"""
+        index_dir = self.chroma_dir.resolve()
+        index_dir.mkdir(parents=True, exist_ok=True)
+        # 关闭句柄即释放锁；不删锁文件，避免等待者和后来者锁到不同文件。
+        with _open_init_lock(index_dir / ".init.lock") as lock:
+            if os.name == "nt":
+                import msvcrt
+
+                lock.seek(0)
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+                except OSError as error:
+                    if error.errno != errno.EDEADLK:
+                        raise
+                    # Windows LK_LOCK 重试耗尽时报 EDEADLK。
+                    raise ChromaInitLockTimeout("Chroma initialization lock timed out") from error
+            else:
+                import fcntl
+
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            yield
+
     def _get_client(self):
         import chromadb
         from chromadb.config import Settings
 
         if self._client is None:
-            index_dir = self.chroma_dir.resolve()
-            index_dir.mkdir(parents=True, exist_ok=True)
-            # PersistentClient 首开会迁移 SQLite。同一目录的 CLI 和页面必须串行打开。
-            # 关闭文件句柄即释放锁。保留锁文件，避免等待者和后来者锁到不同的文件。
-            with _open_init_lock(index_dir / ".init.lock") as lock:
-                if os.name == "nt":
-                    import msvcrt
-
-                    lock.seek(0)
-                    try:
-                        msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
-                    except OSError as error:
-                        if error.errno != errno.EDEADLK:
-                            raise
-                        # Windows LK_LOCK 重试耗尽时报 EDEADLK。
-                        raise ChromaInitLockTimeout("Chroma initialization lock timed out") from error
-                else:
-                    import fcntl
-
-                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            with self._directory_lock():
                 if self._client is None:
                     self._client = chromadb.PersistentClient(
                         path=str(self.chroma_dir), settings=Settings(anonymized_telemetry=False),
@@ -92,7 +106,7 @@ class RAGStore:
     def _version(self, chunks: Sequence[Chunk], backend: EmbeddingBackend) -> tuple[str, str]:
         # v2 同时版本化索引布局和 embed_chunks 文本模板。
         full = hashlib.sha256(f"v2:{backend.index_key}:{self.corpus_fingerprint(chunks)}".encode()).hexdigest()
-        return f"baby_guides_v2_{full[:40]}", full
+        return f"{_GUIDE_COLLECTION_PREFIX}{full[:40]}", full
 
     @staticmethod
     def _ids(chunks: Sequence[Chunk]) -> list[str]:
@@ -119,28 +133,75 @@ class RAGStore:
         """确保此版本就绪；完整版本可重用，失败版本没有 ready 标记。"""
         if not chunks:
             return 0
+        client = self._get_client()
+        with self._directory_lock():
+            return self._rebuild(client, chunks, backend)
+
+    def rebuild_and_load(self, chunks: Sequence[Chunk], backend: EmbeddingBackend) -> tuple[int, list[list[float]]]:
+        """持同一把锁直到向量读入内存，避免版本确认就绪后、回读前被回收。"""
+        if not chunks:
+            return 0, []
+        # 首开自己持锁；先取得 client，再进集合操作的临界区，不嵌套获取同一把锁。
+        client = self._get_client()
+        with self._directory_lock():
+            count = self._rebuild(client, chunks, backend)
+            return count, self._load(client, chunks, backend)
+
+    def _rebuild(self, client, chunks: Sequence[Chunk], backend: EmbeddingBackend) -> int:
         ids = self._ids(chunks)
         name, version = self._version(chunks, backend)
-        collection = self._get_client().get_or_create_collection(name, embedding_function=None)
+        collection = client.get_or_create_collection(name, embedding_function=None)
         metadata = collection.metadata or {}
         if metadata.get("ready") is True:
             if metadata.get("version") != version:
                 raise ValueError("index version mismatch")
-            return len(ids)  # index() 随后 load() 会复查 ID 和向量完整性。
+            return len(ids)  # rebuild_and_load() 随后复查 ID 和向量完整性。
         vectors = validate_vectors(embed_chunks(chunks, backend), len(ids))
         collection.upsert(ids=ids, embeddings=vectors, documents=[c.text for c in chunks],
                           metadatas=[{"source_id": c.source_id, "locator": c.locator} for c in chunks])
         self._read_vectors(collection, ids, dimension=len(vectors[0]))
-        collection.modify(metadata={"version": version, "dimension": len(vectors[0]), "ready": True})
+        now = time()
+        collection.modify(metadata={"version": version, "dimension": len(vectors[0]), "ready": True, "built_at": now})
+        self._prune_old_versions(client, name, now)
         return len(ids)
+
+    @staticmethod
+    def _prune_old_versions(client, current_name: str, now: float) -> None:
+        """持目录锁、且当前版本已 ready 时回收。已加载的检索只使用内存向量，不持有集合。"""
+        versions = []
+        try:
+            for collection in client.list_collections():
+                name = collection.name
+                if name == current_name or not name.startswith(_GUIDE_COLLECTION_PREFIX):
+                    continue
+                built_at = (collection.metadata or {}).get("built_at")
+                if type(built_at) in (int, float) and math.isfinite(built_at):
+                    versions.append((built_at, name))
+        except Exception:
+            # 回收是尽力而为，不能反过来阻断索引；不记录索引路径或异常正文。
+            LOGGER.warning("rag.guide_index_prune_failed")
+            return
+        versions.sort(reverse=True)
+        for built_at, name in versions[KEEP_PREVIOUS_VERSIONS:]:
+            if built_at >= now - _PRUNE_GRACE_SECONDS:
+                continue
+            try:
+                client.delete_collection(name)
+            except Exception:
+                LOGGER.warning("rag.guide_index_prune_failed")
 
     def load(self, chunks: Sequence[Chunk], backend: EmbeddingBackend) -> list[list[float]]:
         """只加载期望版本；不存在、写入中或维度错误时失败，而非回退到旧语料。"""
         if not chunks:
             return []
+        client = self._get_client()
+        with self._directory_lock():
+            return self._load(client, chunks, backend)
+
+    def _load(self, client, chunks: Sequence[Chunk], backend: EmbeddingBackend) -> list[list[float]]:
         ids = self._ids(chunks)
         name, version = self._version(chunks, backend)
-        collection = self._get_client().get_collection(name, embedding_function=None)
+        collection = client.get_collection(name, embedding_function=None)
         metadata = collection.metadata or {}
         dimension = metadata.get("dimension")
         if metadata.get("ready") is not True or metadata.get("version") != version or type(dimension) is not int:

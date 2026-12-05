@@ -66,7 +66,7 @@ slownote-agent/
 | `embedding.py` | hash 字面向量与可选本地 BGE-M3 后端 |
 | `retrieval.py` | BM25 + 向量扫描 + RRF 粗排 |
 | `rerank.py` | 精排、绝对相关性阈值与拒答 |
-| `store.py` | Chroma 本地持久化、索引版本指纹、半成品不可用 |
+| `store.py` | Chroma 本地持久化、版本指纹与就绪校验；同目录锁保护构建、回读和旧集合回收 |
 | `invoke.py` | `KnowledgeInvoker.index()/invoke()/inspect()/close()`；三态 `grounded / no_evidence / unavailable` |
 | `types.py` | 证据与调用结果的数据结构；`Chunk.citation` 给出「文档 ID-章节序号」的可读出处 |
 

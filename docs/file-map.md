@@ -13,7 +13,7 @@
 
 本地 AI 产品经理面试作品集。用一句话记录育儿事件（喂养/睡眠/日常）、查询、周报、有出处的育儿问答，并演示一个**带宿主审批边界的自主 Agent Harness**。不部署、不接生产库、所有业务数据为合成样本。
 
-代码共 **78 个 Python 文件、11,051 行**，其中 `app`、`harness`、`context`、`rag`、`src` 合计 6,761 行，`tests/` 共 4,290 行（含测试辅助文件，按换行符计行）。
+代码共 **78 个 Python 文件、11,228 行**，其中 `app`、`harness`、`context`、`rag`、`src` 合计 6,820 行，`tests/` 共 4,408 行（含测试辅助文件，按换行符计行）。
 
 四套可跑入口，别混淆（细节见 [project-structure §1](project-structure.md)）：
 
@@ -28,12 +28,12 @@
 
 | 目录 | 职责 | 文件数 | 行数 | 从哪进 |
 | --- | --- | --- | --- | --- |
-| `app/` | 四个入口 + 语音转写，只做 I/O 与界面 | 5 | 907 | `agent_cli.py` |
+| `app/` | 四个入口 + 语音转写，只做 I/O 与界面 | 5 | 906 | `agent_cli.py` |
 | `harness/` | 自主 Agent 支架：循环、工具、审批、审计、草稿 | 8 | 1349 | `runtime.open_harness()` |
 | `context/` | 上下文工程：估算→抽事实→分额度→压缩→拼装→落盘，外加观测遮蔽 | 8 | 1396 | `assemble()` |
-| `rag/` | 唯一检索链路：切片→向量→粗排→精排→准入 | 8 | 924 | `KnowledgeInvoker` |
+| `rag/` | 唯一检索链路：切片→向量→粗排→精排→准入 | 8 | 984 | `KnowledgeInvoker` |
 | `src/` | 旧确定性工作流 + 共享基础能力（策略、存储、模型、账本、评估） | 32 | 2185 | `src.runtime.open_runtime()` |
-| `tests/` | 全量离线单测，269 项 | 17 | 4290 | `unittest discover` |
+| `tests/` | 全量离线单测，272 项 | 17 | 4408 | `unittest discover` |
 | `docs/` | 架构、模块、ADR、面试稿、评估与证据 | 25 | — | 见 §3.7 |
 | `data/` | 语料、合成种子、本地运行产物 | 3 + 产物 | — | — |
 | `scripts/` | 录屏前离线自检脚本 | 1 | 208 | PowerShell |
@@ -95,8 +95,8 @@ rag/
 ├── embedding.py      131   # 可插拔向量化：默认 hash 字面向量，可显式切本地 BGE-M3
 ├── retrieval.py      113   # 混合粗排：BM25 + 向量双路召回，RRF 融合
 ├── rerank.py         120   # 精排 + 绝对相关性门槛（0.68）决定准入，相对分只排已准入证据
-├── store.py           99   # Chroma 本地持久化、索引版本指纹；小样本在 Python 里扫描不走 ANN
-├── invoke.py         202   # KnowledgeInvoker.index/invoke/inspect/close，三态 grounded/no_evidence/unavailable
+├── store.py          210   # Chroma 持久化、索引指纹、同目录构建/回读锁与旧版本回收
+├── invoke.py         201   # KnowledgeInvoker.index/invoke/inspect/close，三态 grounded/no_evidence/unavailable
 ├── types.py           56   # Chunk / RetrievalHit 内部契约，与 Graph 的 Evidence 解耦
 └── __init__.py        28   # 只暴露 KnowledgeInvoker 与数据结构
 ```
@@ -143,7 +143,7 @@ src/
 └── （各包 __init__.py，2–6 行，只写包职责，不建库不联网）
 ```
 
-### 3.6 `tests/` — 全量离线单测（269 项）
+### 3.6 `tests/` — 全量离线单测（272 项）
 
 ```
 tests/
@@ -155,7 +155,7 @@ tests/
 ├── test_streamlit_rag.py       397 / 12  # 页面走 harness：三态标签、审批写入、刷新接续
 ├── test_context_store.py       223 / 18  # 摘要指纹/延长/饱和，对话库接续与 400 条上限
 ├── test_tool_scope.py          218 / 19  # 工具子集规则边界 + 紧预算下的实际收益
-├── test_rag.py                 230 / 12  # 能召回、能拒答、出处正确、索引故障不冒充无证据
+├── test_rag.py                 347 / 15  # 召回/拒答/出处与故障边界，旧版回收及双进程回读锁
 ├── test_rag_lab.py             199 / 15  # RAG 控制台：检视明细与只读边界
 ├── test_text_flow.py           168 /  9  # 旧链路文字流：真实 SQL 副作用 + DeepSeek 契约
 ├── test_harness_observability.py 152 / 7 # trace 结构、敏感字段隔离、用量只认可控输入

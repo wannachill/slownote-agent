@@ -11,10 +11,10 @@
   → ① harness 40 条：逐轮断言 route_ok / status_ok / draft_ok / db_ok
   → ② 旧 Graph 40 条：意图分类、槽位 F1、工具成功率、幻觉代理
   → ③ 报告落盘：每条用例的 checks 与脱敏 trace，可回看
-  → ④ 全量单测 269 项作为逻辑回归（unittest discover）
+  → ④ 全量单测 272 项作为逻辑回归（unittest discover）
 ```
 
-**技术栈与模型**：unittest（269 项）· 自写 `src/evals/run.py` 与 `src/evals/harness_run.py`（不用 pytest-benchmark）· 默认执行路径是 `RuleClient` 规则替身，**不是真实模型** · 无 LLM-as-judge、无留出集 · 测试临时目录由 `tests/support.py` 统一收尾（停 Chroma → gc → 重试删），跑完不留垃圾
+**技术栈与模型**：unittest（272 项）· 自写 `src/evals/run.py` 与 `src/evals/harness_run.py`（不用 pytest-benchmark）· 默认执行路径是 `RuleClient` 规则替身，**不是真实模型** · 无 LLM-as-judge、无留出集 · 测试临时目录由 `tests/support.py` 统一收尾（停 Chroma → gc → 重试删），跑完不留垃圾
 
 **核心要点**
 
@@ -23,7 +23,7 @@
 3. **`db_ok` 直接查 SQLite 终态**：不信模型的自述，写入 / 未写入 / 已撤销都以库为准。
 4. **答得好不好目前证明不了**：没有 judge、没有人工标注锚点。硬要说质量，就先做 30 条人工标注算 κ，κ < 0.6 的 judge 只能粗筛不能自证。
 
-**关键参数**：2 套 × 40 条 · harness 每轮 4 个 check · 全量单测 269 项 · 幻觉代理 0/14 · 工具 19/19
+**关键参数**：2 套 × 40 条 · harness 每轮 4 个 check · 全量单测 272 项 · 幻觉代理 0/14 · 工具 19/19
 
 ## 1. 职责边界
 
@@ -87,7 +87,7 @@
 
 | 项 | 值 | 性质 |
 |---|---|---|
-| 全量单测 | 269/269 | 逻辑回归，可复现（`python -m unittest discover -s tests`） |
+| 全量单测 | 272/272 | 逻辑回归，可复现（`python -m unittest discover -s tests`） |
 | 旧 Graph 40 条 | 40/40 | 合成开发集 |
 | harness 40 条 | 40/40 | 合成开发集 |
 | 幻觉代理 | 0/14 | 代理指标，非人工判定 |
