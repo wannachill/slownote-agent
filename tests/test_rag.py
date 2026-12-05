@@ -137,13 +137,37 @@ class RagTests(unittest.TestCase):
                 self.assertIn(excerpt, item["excerpt"])
                 self.assertEqual(by_id[item["chunk_id"]].text, item["excerpt"])
                 self.assertTrue(item["url"].startswith("https://www.nhs.uk/"))
-        for query in ("火星上有水吗", "今天天气怎么样", "辅食", "奶瓶怎么消毒", "辅食过敏了怎么办",
+        for query in ("火星上有水吗", "今天天气怎么样", "奶瓶怎么消毒", "辅食过敏了怎么办",
                       "宝宝什么时候能吃蜂蜜", "辅食什么时候加盐", "什么时候添加辅食以及如何退烧"):
             with self.subTest(query=query):
                 result = inv.invoke(query)
                 self.assertEqual(result.status, "no_evidence")
                 self.assertFalse(result.has_evidence)
                 self.assertEqual(result.evidence(), [])
+
+    def test_short_guide_topics_require_supported_anchor_and_keep_rejections(self) -> None:
+        inv = self.invoker()
+        inv.index()
+        for query, source in (("辅食", "nhs-first-foods"), ("奶瓶", "nhs-bottle")):
+            with self.subTest(query=query):
+                result = inv.invoke(query)
+                self.assertEqual(result.status, "grounded", f"{query} 应命中指南主题")
+                self.assertEqual(len(result.evidence()), 1, "默认仍只返回 top_n=1")
+                item = result.evidence()[0]
+                self.assertEqual(item["source_id"], source, f"{query} 命中了无关指南")
+                self.assertTrue(item["locator"] and item["excerpt"], f"{query} 必须带出处和原摘录")
+        for query in ("宝宝", "怎么办", "今天天气怎么样", "宝宝怎么办", "疫苗要不要打", "发烧了吃什么药"):
+            with self.subTest(query=query):
+                result = inv.invoke(query)
+                self.assertEqual((result.status, result.evidence()), ("no_evidence", []), f"{query} 不得放行")
+
+    def test_short_guide_topic_ignores_body_only_match(self) -> None:
+        base = self.invoker().chunks[0]
+        body_only = replace(base, title="辅食指南", heading="喂养", text="正文顺带提到辅食。", keywords=())
+        heading = replace(body_only, heading="辅食")
+        keyword = replace(body_only, keywords=("何时添加辅食",))
+        self.assertEqual(get_reranker().score("辅食", [body_only, heading, keyword]), [0.0, 1.0, 1.0],
+                         "文档名或正文命中不算；章节标题和预置关键词分别可以作为锚点")
 
     def test_absolute_threshold_is_configurable_not_candidate_normalization(self) -> None:
         query = "宝宝什么时候添加辅食"

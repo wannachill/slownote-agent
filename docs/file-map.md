@@ -13,7 +13,7 @@
 
 本地 AI 产品经理面试作品集。用一句话记录育儿事件（喂养/睡眠/日常）、查询、周报、有出处的育儿问答，并演示一个**带宿主审批边界的自主 Agent Harness**。不部署、不接生产库、所有业务数据为合成样本。
 
-代码共 **78 个 Python 文件、11,228 行**，其中 `app`、`harness`、`context`、`rag`、`src` 合计 6,820 行，`tests/` 共 4,408 行（含测试辅助文件，按换行符计行）。
+代码共 **78 个 Python 文件、11,589 行**，其中 `app`、`harness`、`context`、`rag`、`src` 合计 7,014 行，`tests/` 共 4,575 行（含测试辅助文件，按换行符计行）。
 
 四套可跑入口，别混淆（细节见 [project-structure §1](project-structure.md)）：
 
@@ -28,12 +28,12 @@
 
 | 目录 | 职责 | 文件数 | 行数 | 从哪进 |
 | --- | --- | --- | --- | --- |
-| `app/` | 四个入口 + 语音转写，只做 I/O 与界面 | 5 | 906 | `agent_cli.py` |
-| `harness/` | 自主 Agent 支架：循环、工具、审批、审计、草稿 | 8 | 1349 | `runtime.open_harness()` |
+| `app/` | 四个入口 + 语音转写，只做 I/O 与界面 | 5 | 917 | `agent_cli.py` |
+| `harness/` | 自主 Agent 支架：循环、工具、审批、审计、草稿 | 8 | 1383 | `runtime.open_harness()` |
 | `context/` | 上下文工程：估算→抽事实→分额度→压缩→拼装→落盘，外加观测遮蔽 | 8 | 1396 | `assemble()` |
-| `rag/` | 唯一检索链路：切片→向量→粗排→精排→准入 | 8 | 984 | `KnowledgeInvoker` |
-| `src/` | 旧确定性工作流 + 共享基础能力（策略、存储、模型、账本、评估） | 32 | 2185 | `src.runtime.open_runtime()` |
-| `tests/` | 全量离线单测，272 项 | 17 | 4408 | `unittest discover` |
+| `rag/` | 唯一检索链路：切片→向量→粗排→精排→准入 | 8 | 998 | `KnowledgeInvoker` |
+| `src/` | 旧确定性工作流 + 共享基础能力（策略、存储、模型、账本、评估） | 32 | 2330 | `src.runtime.open_runtime()` |
+| `tests/` | 全量离线单测，281 项 | 17 | 4603 | `unittest discover` |
 | `docs/` | 架构、模块、ADR、面试稿、评估与证据 | 25 | — | 见 §3.7 |
 | `data/` | 语料、合成种子、本地运行产物 | 3 + 产物 | — | — |
 | `scripts/` | 录屏前离线自检脚本 | 1 | 208 | PowerShell |
@@ -47,9 +47,9 @@
 app/                        # 只有 I/O 和界面，不放业务规则
 ├── agent_cli.py      113   # 自主 Agent REPL：--offline/--trace/--namespace/--session/--baby，
 │                           #   维护跨轮 history，控制命令不进历史
-├── streamlit_app.py  241   # 浏览器工作台：文字/录音输入、草稿三态、确认写入、上下文与对话落盘
+├── streamlit_app.py  256   # 浏览器工作台：文字/录音、草稿审批、对话落盘、按库复用 MCP 读会话
 ├── cli.py             86   # 旧 Graph 文字 CLI（确定性工作流，保留作对照）
-├── rag_lab.py        422   # RAG 控制台：检索诊断 / 门槛扫描 / 语料切片 / 索引状态，四页签只读
+├── rag_lab.py        417   # RAG 控制台：检索诊断 / 门槛扫描 / 语料切片 / 索引状态，四页签只读
 └── asr.py             50   # Vosk 离线 WAV 转写；无模型时页面退化为纯文字输入
 ```
 
@@ -59,12 +59,12 @@ app/                        # 只有 I/O 和界面，不放业务规则
 
 ```
 harness/
-├── agent.py          596   # 核心：SYSTEM_PROMPT、Decision/ToolCall 协议、OpenAIClient（真实模型）、
+├── agent.py          624   # 核心：SYSTEM_PROMPT、Decision/ToolCall 协议、OpenAIClient（真实模型）、
 │                           #   RuleClient（离线规则替身）、AutonomousAgent（ReAct 循环、
 │                           #   审批状态机、错误回灌重试、上下文装配与观测遮蔽）
 ├── tools.py          186   # 工具注册表：6 个工具、JSON Schema 校验、read/proposal/commit/undo
 │                           #   四级权限、schemas(only=...) 按路由收窄可见性
-├── runtime.py        187   # 装配入口 open_harness()：SQLite、MCP 只读 client、审计、checkpoint、
+├── runtime.py        212   # 装配入口 open_harness()：SQLite、MCP 只读会话生命周期、审计、checkpoint、
 │                           #   画像、快路由、预算与两个 store，全部在这里接好
 ├── memory.py          81   # 短期草稿：harness_pending 表的待确认草稿、版本冲突检测
 ├── audit.py          103   # 写入/撤销审计，与业务写在同一 SQLite 事务；UndoResult
@@ -94,7 +94,7 @@ rag/
 ├── chunking.py       133   # 结构化切片：按小节切、段落回退、重叠窗口、长度封顶、稳定 ID
 ├── embedding.py      131   # 可插拔向量化：默认 hash 字面向量，可显式切本地 BGE-M3
 ├── retrieval.py      113   # 混合粗排：BM25 + 向量双路召回，RRF 融合
-├── rerank.py         120   # 精排 + 绝对相关性门槛（0.68）决定准入，相对分只排已准入证据
+├── rerank.py         134   # 精排 + 绝对相关性门槛（0.68）决定准入，相对分只排已准入证据
 ├── store.py          210   # Chroma 持久化、索引指纹、同目录构建/回读锁与旧版本回收
 ├── invoke.py         201   # KnowledgeInvoker.index/invoke/inspect/close，三态 grounded/no_evidence/unavailable
 ├── types.py           56   # Chunk / RetrievalHit 内部契约，与 Graph 的 Evidence 解耦
@@ -118,7 +118,7 @@ src/
 │   └── policy.py     137   # 确定性护栏：normalize、explicit_amount、should_clarify、validate_draft
 ├── tools/
 │   ├── sqlite_feeding.py 142  # 真实 SQLite 读写：固定参数化 SQL，不暴露给模型
-│   ├── mcp_client.py 104      # MCP client：逐次发现本地工具、只读/写入两个 scope
+│   ├── mcp_client.py 235      # MCP client：逐次发现；可复用只读会话，授权写入仍用独立进程
 │   ├── mcp_server.py  80      # MCP stdio server：发现工具 ≠ 授权
 │   ├── contracts.py   35      # 受限业务操作与工具描述的数据契约
 │   └── grants.py       9      # 写入凭证只在受信后端签发，模型不持有
@@ -131,9 +131,9 @@ src/
 │   └── weekly_report.py 44    # 只读周报：读→按自然日聚合→标缺记→给建议
 ├── agents/
 │   ├── main_agent.py   81     # 旧链路主编排：恢复待确认草稿、新一轮先清 checkpoint
-│   └── health_advisor.py 57   # 只读顾问：只选已有证据，不让自由生成的医疗结论进输出
+│   └── health_advisor.py 70   # 只读顾问：只选已有证据，不让自由生成的医疗结论进输出
 ├── observability/
-│   └── ledger.py     172      # span 账本：固定事件名与数值白名单，禁止序列化状态/原话
+│   └── ledger.py     173      # span 账本：固定事件名与数值白名单，禁止序列化状态/原话
 ├── evals/
 │   ├── run.py        271      # 旧 Graph 40 条评估：真实图、MCP、SQLite、Chroma
 │   ├── harness_run.py 215     # 自主 harness 40 条评估：独立分母
@@ -143,20 +143,20 @@ src/
 └── （各包 __init__.py，2–6 行，只写包职责，不建库不联网）
 ```
 
-### 3.6 `tests/` — 全量离线单测（272 项）
+### 3.6 `tests/` — 全量离线单测（281 项）
 
 ```
 tests/
 ├── test_context.py             589 / 73  # 估算、事实抽取、预算、压缩的可断言边界
-├── test_harness.py             582 / 29  # 工具契约、SQLite 副作用、确认、错误回灌重试
-├── test_harness_capabilities.py 296 / 14 # 真实本地 MCP、只读顾问隔离、跨进程草稿与默认值
+├── test_harness.py             640 / 31  # 工具契约、SQLite 副作用、确认、错误回灌与循环预算
+├── test_harness_capabilities.py 397 / 19 # 本地 MCP 只读复用/重连、顾问隔离、跨进程草稿与默认值
 ├── test_observe.py             294 / 26  # 截断不破坏结构、标量不改写、遮蔽幂等与如实报错
 ├── test_jev_route.py           263 / 10  # Jev 快路由：MockTransport 验协议与回退
-├── test_streamlit_rag.py       397 / 12  # 页面走 harness：三态标签、审批写入、刷新接续
+├── test_streamlit_rag.py       410 / 12  # 页面走 harness：三态标签、审批写入、刷新接续
 ├── test_context_store.py       223 / 18  # 摘要指纹/延长/饱和，对话库接续与 400 条上限
 ├── test_tool_scope.py          218 / 19  # 工具子集规则边界 + 紧预算下的实际收益
-├── test_rag.py                 347 / 15  # 召回/拒答/出处与故障边界，旧版回收及双进程回读锁
-├── test_rag_lab.py             199 / 15  # RAG 控制台：检视明细与只读边界
+├── test_rag.py                 372 / 17  # 召回/拒答/出处与故障边界，旧版回收及双进程回读锁
+├── test_rag_lab.py             203 / 15  # RAG 控制台：检视明细与只读边界
 ├── test_text_flow.py           168 /  9  # 旧链路文字流：真实 SQL 副作用 + DeepSeek 契约
 ├── test_harness_observability.py 152 / 7 # trace 结构、敏感字段隔离、用量只认可控输入
 ├── test_stage_three.py         113 /  5  # 阶段 3 smoke：stdio 协议、磁盘 checkpoint、画像、Chroma

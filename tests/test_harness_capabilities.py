@@ -10,6 +10,8 @@ from pathlib import Path
 from threading import Barrier
 from unittest.mock import Mock, patch
 
+from httpx import ReadTimeout
+
 try:
     from .support import temp_namespace
 except ImportError:
@@ -19,8 +21,9 @@ from harness import open_harness
 from harness.agent import SHANGHAI, Decision, ToolCall
 from src.agents.health_advisor import SYSTEM_PROMPT
 from src.memory.profile import ProfileConflict
+from src.observability.ledger import capture
 from src.paths import ROOT, validate_runtime_path
-from src.tools.mcp_client import LocalMcpReadTools
+from src.tools.mcp_client import LocalMcpReadTools, PersistentStdioSession
 
 
 class CapabilityTests(unittest.TestCase):
@@ -33,6 +36,45 @@ class CapabilityTests(unittest.TestCase):
 
     def runtime(self, **options):
         return open_harness(namespace=self.namespace, clock=lambda: self.now, **options)
+
+    def test_persistent_reads_reuse_process_but_rediscover_every_call(self) -> None:
+        from mcp import ClientSession
+
+        request = {'start_inclusive': self.now - timedelta(days=1), 'end_exclusive': self.now}
+        with self.runtime() as (_, audit), closing(PersistentStdioSession(audit.path, ROOT)) as transport:
+            read = LocalMcpReadTools(audit.path, ROOT, transport=transport)
+            self.assertEqual(transport.starts, 0, '构造时不得启动子进程')
+            list_tools = ClientSession.list_tools
+            with patch.object(ClientSession, 'list_tools', autospec=True, side_effect=list_tools) as discover:
+                results = [read.summarize_records('b1', request) for _ in range(3)]
+                self.assertEqual(discover.call_count, 3, '复用会话不得缓存工具发现结果')
+            self.assertEqual(results, [results[0]] * 3, '未修改数据库时三次统计应一致')
+            self.assertEqual(transport.starts, 1, '三次统计只能启动一个 MCP 进程')
+        transport.close()
+        self.assertIsNone(transport._thread, '重复关闭后仍不能遗留事件循环线程')
+
+    def test_persistent_read_reconnects_after_child_exit(self) -> None:
+        from mcp.client import stdio
+
+        launch = stdio._create_platform_compatible_process
+        processes = []
+
+        async def capture_process(**kwargs):
+            process = await launch(**kwargs)
+            processes.append(process)
+            return process
+
+        request = {'start_inclusive': self.now - timedelta(days=1), 'end_exclusive': self.now}
+        with self.runtime() as (_, audit), closing(PersistentStdioSession(audit.path, ROOT)) as transport:
+            read = LocalMcpReadTools(audit.path, ROOT, transport=transport)
+            with patch.object(stdio, '_create_platform_compatible_process', side_effect=capture_process):
+                before = read.summarize_records('b1', request)
+                processes[0].kill()
+                after = read.summarize_records('b1', request)
+                self.assertEqual(after, before, '子进程退出后应成功重做本次读取')
+                self.assertEqual(transport.starts, 2, '断线后只允许重建一次会话')
+                self.assertEqual(len(processes), 2, '必须经过真实的两次子进程启动')
+        self.assertTrue(all(p.returncode is not None for p in processes), '关闭后不能遗留 MCP 子进程')
 
     def test_real_mcp_weekly_skill_compares_only_covered_weeks_and_is_baby_scoped(self):
         with self.runtime() as (agent, audit):
@@ -63,43 +105,101 @@ class CapabilityTests(unittest.TestCase):
             self.assertIn('暂不判断趋势', incomplete.text)
             self.assertEqual(len(audit.list_entries()), 16)
 
-    def test_advisor_mock_uses_separate_prompt_no_tools_and_only_grounded_citations(self):
-        llm = Mock()
-        injected = '不可信的模型正文'
+    def _guide_fixture(self):
+        # 模拟门槛之后的证据，不为覆盖顾问分支而调大生产 top_n。
+        candidates = [
+            {'source_id': f'guide-{i}', 'chunk_id': f'chunk-{i}', 'title': '合成指南',
+             'locator': f'第{i}节', 'excerpt': f'合成证据{i}'}
+            for i in range(1, 4)
+        ]
+        invoke = self.enterContext(patch('harness.runtime.KnowledgeInvoker')).return_value.invoke
+        invoke.return_value = Mock(status='grounded', evidence=Mock(return_value=candidates))
         route = Decision(calls=(ToolCall('retrieve_guide', {'question': '无效改写'}, 'g'),))
+        return candidates, invoke, route
+
+    def test_advisor_mock_uses_separate_prompt_no_tools_and_only_grounded_citations(self):
+        candidates, invoke, route = self._guide_fixture()
+        llm = Mock()
+        question = '什么时候添加辅食'
+        unknown_id = '不可信的模型引用'
+        selected_ids = [candidates[0]['chunk_id']]
 
         def decide(messages, tools):
             if tools:
                 return route
-            self.assertEqual(messages[0]['content'], SYSTEM_PROMPT)
+            self.assertEqual(messages[0]['content'], SYSTEM_PROMPT, '顾问必须使用专用提示词')
             content = json.loads(messages[1]['content'])
-            self.assertEqual(set(content), {'question', 'sources'})
-            self.assertEqual(content['question'], '什么时候添加辅食')
-            self.assertNotIn('private-baby-id', messages[1]['content'])
-            picked = [content['sources'][0]['chunk_id']]
-            if reject_selection:
-                picked.append(injected)
-            return Decision(json.dumps({'source_ids': picked}, ensure_ascii=False))
+            self.assertEqual(content, {'question': question, 'sources': candidates}, '顾问只接收原问题和候选')
+            self.assertNotIn('private-baby-id', messages[1]['content'], '不能把宝宝标识交给顾问')
+            return Decision(json.dumps({'source_ids': selected_ids}, ensure_ascii=False))
 
         llm.decide.side_effect = decide
-        reject_selection = False
         with self.runtime(offline=False, llm_client=llm) as (agent, audit):
-            result = agent.run('什么时候添加辅食', baby_id='private-baby-id')
-            self.assertEqual(result.status, 'done')
-            self.assertIn('六个月', result.text)
-            self.assertEqual(len(result.evidence), 1)
-            self.assertEqual(llm.decide.call_count, 2)
-            reject_selection = True
-            self.assertEqual(agent.run('什么时候添加辅食').status, 'refused')
-            self.assertEqual(llm.decide.call_count, 4)
-            self.assertEqual(agent.run('火星上有水吗').status, 'refused')
-            self.assertEqual(llm.decide.call_count, 5)  # 无证据，不调用顾问。
-            self.assertEqual(audit.list_entries(), [])
-            llm.decide.side_effect = [route, RuntimeError('private failure')]
-            with self.assertLogs('harness.runtime', level='WARNING') as logs:
-                unavailable = agent.run('什么时候添加辅食')
-            self.assertEqual(unavailable.error, 'guide_advisor_unavailable')
-            self.assertNotIn('private failure', str(logs.output))
+            result = agent.run(question, baby_id='private-baby-id')
+            self.assertEqual((result.status, result.evidence), ('done', candidates[:1]), '合法选择只能返回原候选子集')
+            self.assertEqual(llm.decide.call_count, 2, '应先路由再筛选一次')
+            self.assertEqual(llm.decide.call_args.args[1], [], '顾问不能获得任何工具')
+            selected_ids.append(unknown_id)
+            result = agent.run(question)
+            self.assertEqual((result.status, result.evidence), ('refused', []), '越界 ID 仍应拒答')
+            self.assertNotIn(unknown_id, result.text, '不展示模型虚构的引用')
+            self.assertEqual(llm.decide.call_count, 4, '第二次应仍实际执行筛选')
+            invoke.return_value = Mock(status='no_evidence', evidence=Mock(return_value=[]))
+            self.assertEqual(agent.run('火星上有水吗').status, 'refused', '无候选仍拒答')
+            self.assertEqual(llm.decide.call_count, 5, '无候选时不调用顾问')
+            self.assertEqual(audit.list_entries(), [], '指南查询不能写审计')
+
+    def test_advisor_selector_failure_returns_original_grounded_candidates(self):
+        candidates, _, route = self._guide_fixture()
+        llm = Mock()
+        question = '什么时候添加辅食'
+        with self.runtime(offline=False, llm_client=llm) as (agent, _):
+            for label, response in (
+                ('非 JSON', Decision('private non-JSON response')),
+                ('无效结构', Decision('{"source_ids": [9], "extra": "private parameter"}')),
+                ('超时', ReadTimeout('private timeout')),
+                ('其他异常', RuntimeError('private failure')),
+            ):
+                with self.subTest(label=label), capture() as trace:
+                    llm.decide.reset_mock(side_effect=True)
+                    llm.decide.side_effect = [route, response]
+                    result = agent.run(question, baby_id='private-baby-id')
+                    self.assertEqual(llm.decide.call_count, 2, '故障场景必须实际执行一次顾问筛选')
+                    self.assertEqual(result.evidence, candidates, '回退必须完整保留原候选及顺序')
+                    self.assertEqual((result.status, result.error), ('done', None), '筛选故障不等于指南不可用')
+                    tool = next(s for s in trace.spans if s['name'] == 'retrieve_guide')
+                    self.assertEqual(tool['code'], 'grounded', '工具结果仍应有据')
+                    fallback = [s['name'] for s in trace.spans if s.get('code') == 'advisor_fallback']
+                    self.assertEqual(fallback, ['advisor_selection'], '只记一条固定的回退标记')
+                    exported = json.dumps(trace.export(), ensure_ascii=False)
+                    for private in (question, 'private', '无效改写', candidates[0]['excerpt']):
+                        self.assertNotIn(private, exported, 'trace 禁止记录正文、参数、证据及异常原文')
+                    self.assertNotIn('private', result.text, '不展示模型原文或异常')
+
+    def test_advisor_valid_empty_selection_is_no_evidence(self):
+        _, _, route = self._guide_fixture()
+        llm = Mock()
+        llm.decide.side_effect = [route, Decision('{"source_ids": []}')]
+        with self.runtime(offline=False, llm_client=llm) as (agent, _), capture() as trace:
+            result = agent.run('什么时候添加辅食')
+        self.assertEqual(llm.decide.call_count, 2, '空选择须来自实际顾问调用')
+        self.assertEqual((result.status, result.evidence), ('refused', []), '合法空列表仍应拒答')
+        tool = next(s for s in trace.spans if s['name'] == 'retrieve_guide')
+        self.assertEqual(tool['code'], 'no_evidence', '不能把空选择改报为不可用或回退')
+        self.assertNotIn('advisor_fallback', json.dumps(trace.export()), '合法空选择不是回退')
+
+    def test_advisor_skips_model_when_only_one_or_two_candidates(self):
+        candidates, invoke, route = self._guide_fixture()
+        llm = Mock()
+        llm.decide.return_value = route
+        with self.runtime(offline=False, llm_client=llm) as (agent, _):
+            for count in (1, 2):
+                with self.subTest(count=count):
+                    llm.decide.reset_mock()
+                    invoke.return_value.evidence.return_value = candidates[:count]
+                    result = agent.run('什么时候添加辅食')
+                    self.assertEqual((result.status, result.evidence), ('done', candidates[:count]), '少量候选应原样透传')
+                    self.assertEqual(llm.decide.call_count, 1, '只调用主路由，不调用顾问模型')
 
     def test_ephemeral_session_has_no_turn_log(self):
         with self.runtime() as (agent, _):

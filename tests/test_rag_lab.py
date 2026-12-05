@@ -89,18 +89,21 @@ class CoverageExplanationTests(unittest.TestCase):
 
     def test_explanation_matches_reranker_scores(self):
         reranker = LexicalReranker(0.0)
-        for question in ("什么时候添加辅食？", "宝宝多大能吃固体食物", "火星上有水吗", "今天天气怎么样"):
+        for question in ("辅食", "奶瓶", "宝宝", "什么时候添加辅食？", "宝宝多大能吃固体食物",
+                         "火星上有水吗", "今天天气怎么样"):
             with self.subTest(question=question):
                 for chunk in self.invoker.chunks:
                     mine = coverage_terms(question, chunk)["score"]
                     theirs = reranker.score(question, [chunk])[0]
                     self.assertAlmostEqual(mine, theirs, places=9)
 
-    def test_short_question_scores_zero(self):
-        # 少于三个单字 token 时精排直接返回 0，解释页不能显示成有覆盖率。
-        chunk = self.invoker.chunks[0]
-        self.assertEqual(coverage_terms("辅食", chunk)["score"], 0.0)
-        self.assertEqual(coverage_terms("辅食", chunk)["bigrams"], [])
+    def test_short_topic_explanation_shows_supported_anchor_only(self):
+        chunk = next(c for c in self.invoker.chunks if c.source_id == "nhs-first-foods")
+        terms = coverage_terms("辅食", chunk)
+        self.assertEqual((terms["score"], terms["bigrams"]), (1.0, ["辅食"]), "保留真实的主题锚点")
+        self.assertNotEqual(terms["label"], "标题 + 正文", "短主题不按正文计分")
+        unsupported = coverage_terms("宝宝", chunk)
+        self.assertEqual((unsupported["score"], unsupported["bigrams"]), (0.0, []), "泛词不可冒充主题锚点")
 
     def test_explanation_lists_matched_anchors(self):
         chunk = next(c for c in self.invoker.chunks if c.source_id == "nhs-first-foods")

@@ -15,7 +15,7 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from rag import KnowledgeInvoker
-from rag.rerank import DEFAULT_LEXICAL_THRESHOLD, LexicalReranker
+from rag.rerank import DEFAULT_LEXICAL_THRESHOLD, LexicalReranker, lexical_fields
 from rag.retrieval import tokenize
 from src.paths import ROOT, project_path, validate_runtime_path
 
@@ -184,12 +184,8 @@ def coverage_terms(question: str, chunk) -> dict:
     query = set(tokenize(question))
     weights = {term: 3 if term.startswith("2:") else 1 for term in query}
     total = sum(weights.values()) or 1
-    if sum(1 for term in query if term.startswith("1:")) < 3:
-        return {"score": 0.0, "label": "问题过短，不进入计分", "hit_weight": 0,
-                "total_weight": total, "bigrams": [], "unigrams": []}
-    candidates = [("标题 + 正文", f"{chunk.heading}\n{chunk.text}")]
-    candidates += [(f"关键词「{keyword}」", keyword) for keyword in chunk.keywords]
-    best = (0.0, set(), "无命中")
+    candidates = lexical_fields(question, query, chunk)
+    best = (0.0, set(), "无命中" if candidates else "非支持的短主题")
     for label, text in candidates:
         shared = query & set(tokenize(text))
         if not any(term.startswith("2:") for term in shared):

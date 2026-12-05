@@ -18,7 +18,8 @@ CODES = frozenset({
     'guides_unavailable', 'guide_advisor_unavailable', 'draft_pending', 'profile_unavailable', 'no_profile_default',
     'invalid_profile', 'invalid_confirmation', 'repreview_required', 'no_pending', 'checkpoint_failed',
     'model_failed', 'ungrounded_response', 'tool_limit', 'max_turns', 'unknown', 'context_over_budget',
-    'route_selected', 'route_abstain', 'route_unavailable',
+    'tool_budget', 'run_timeout',
+    'route_selected', 'route_abstain', 'route_unavailable', 'advisor_fallback',
     'scope_write', 'scope_read', 'scope_report', 'scope_guide', 'scope_multi', 'scope_open',
     'empty_decision', 'full', 'compact', 'recent_only', 'minimal',
     # 摘要的来路：落盘命中后是延长、还是因为饱和/失效整段重算。只读 level 看不出区别，
@@ -36,7 +37,7 @@ NAMES = HARNESS_TOOLS | frozenset({
     'harness_observation',
     "handle_turn", "resume_confirmation", "accept_input", "load_context", "classify_intent", "plan_route",
     "propose_record", "review_draft", "confirm_draft", "persist_record", "query_records", "generate_weekly_report",
-    "retrieve_guidance", "consult_health_advisor", "refuse_without_evidence", "compose_reply", "emit_run_summary",
+    "retrieve_guidance", "consult_health_advisor", "advisor_selection", "refuse_without_evidence", "compose_reply", "emit_run_summary",
     "list_records", "summarize_records", "save_record", "discover_read", "deepseek_json", "deepseek_tool_proposal",
 })
 _CURRENT: ContextVar["RunTrace | None"] = ContextVar("run_trace", default=None)

@@ -20,6 +20,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
+from streamlit import cache_resource
 from streamlit.testing.v1 import AppTest
 
 try:
@@ -187,6 +188,7 @@ class StreamlitHarnessTests(unittest.TestCase):
         runtime.mkdir(exist_ok=True)
         isolated = self.enterContext(temp_namespace('web-harness-', root=runtime))
         self.root = Path(isolated)
+        self.addCleanup(cache_resource.clear)  # 先关闭页面缓存的 MCP 子进程，再清理隔离库。
         self.enterContext(patch.dict(os.environ, {'SLOWNOTE_RAG_LEXICAL_THRESHOLD': '0.68'}))
         real = harness.open_harness
 
@@ -379,19 +381,28 @@ class LegacyGraphTests(unittest.TestCase):
         self.assertIn('chunk_id', result['evidence'][0])
         self.assertTrue((self.root / 'chroma').is_dir())
 
-    def test_legacy_graph_citation_failure_is_error_not_evidence_refusal(self):
+    def test_legacy_graph_citation_failure_falls_back_but_empty_selection_refuses(self):
         select = Mock(side_effect=[ModelResponseError('private provider response'), {'source_ids': []}])
-        with patch('src.runtime._build_model', return_value=(OfflineTurnModel(), select)):
+        candidates = [
+            {'source_id': f'guide-{i}', 'chunk_id': f'chunk-{i}', 'title': '合成指南',
+             'locator': f'第{i}节', 'excerpt': f'合成证据{i}'}
+            for i in range(1, 4)
+        ]
+        outcome = Mock(status='grounded', evidence=Mock(return_value=candidates))
+        with patch('src.runtime._build_model', return_value=(OfflineTurnModel(), select)), \
+                patch.object(KnowledgeInvoker, 'invoke', return_value=outcome):
             with open_runtime(offline=True, namespace=self.root.name) as (agent, _):
                 turn = {'baby_id': 'demo', 'turn_id': 'qa', 'source': 'text',
                         'text': '什么时候添加辅食？', 'received_at': datetime.now(UTC)}
-                failed = agent.handle_turn(thread_id='legacy-failed', turn=turn)
+                fallback = agent.handle_turn(thread_id='legacy-failed', turn=turn)
                 rejected = agent.handle_turn(thread_id='legacy-reject', turn=turn)
-        self.assertEqual(select.call_count, 2)
-        # 引用选择器失败对应顾问不可用，与检索设施故障同属 unavailable，但用户看到的是同一条错误文案。
-        self.assertEqual(failed, {'status': 'error', 'text': '指南顾问暂不可用。', 'guide_status': 'unavailable'})
-        self.assertEqual(rejected['status'], 'refused')
-        self.assertNotIn('evidence', rejected)
+        self.assertEqual(select.call_count, 2, '旧 Graph 必须实际执行两次筛选')
+        self.assertEqual((fallback['status'], fallback['guide_status'], fallback['evidence']),
+                         ('done', 'grounded', candidates), '筛选异常只回退到原有证据')
+        self.assertNotIn('private provider response', fallback['text'], '不展示故障原文')
+        self.assertEqual((rejected['status'], rejected['guide_status']),
+                         ('refused', 'no_evidence'), '正常空选择仍然拒答')
+        self.assertNotIn('evidence', rejected, '拒答不能附上被排除的候选')
 
 
 if __name__ == '__main__':

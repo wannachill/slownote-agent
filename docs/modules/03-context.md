@@ -57,7 +57,7 @@ assembly = assemble(system=SYSTEM_PROMPT, tools=tools, history=history or (),
 messages = assembly.messages                             # [system][摘要][最近轮][当前输入]
 ```
 
-然后随工具轮次追加 `assistant`（含 `tool_calls`）与 `tool` 结果消息，最多 6 轮、单批 ≤8 调用。工具观测在进 `messages` 之前先按结构封顶（§4.1）。第二轮起工具列表回到全量，并每轮用 `Budget.enforce()` 实测一次再发请求；这一测超了就先遮蔽旧观测、再测一次，还超才报 `context_over_budget`。
+然后随工具轮次追加 `assistant`（含 `tool_calls`）与 `tool` 结果消息，最多 6 轮、单批 ≤8 调用、单次运行累计 ≤12 调用；60 秒后在调用边界停止派发，不强制中断已运行的同步请求。工具观测在进 `messages` 之前先按结构封顶（§4.1）。第二轮起工具列表回到全量，并每轮用 `Budget.enforce()` 实测一次再发请求；这一测超了就先遮蔽旧观测、再测一次，还超才报 `context_over_budget`。
 
 | 事实 | 状态 |
 |---|---|

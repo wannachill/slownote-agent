@@ -72,7 +72,11 @@ build_mcp_server(read, write=None)   # read 实例根本不注册写工具
 - `--scope read`：只注册查询类工具，且 SQLite 以 `readonly=True` 打开
 - `--scope write`：额外注册写入，但**必须提供 grant secret**，否则启动即抛错
 
-健康顾问子图只连接 read scope。这不是配置约束，是进程级隔离：read 进程里没有写工具的代码路径。
+这不是配置约束，而是进程级隔离：read 进程不注册写工具。健康顾问只接收候选指南证据，不持有 MCP client。
+
+**自主 Harness 的 MCP 读取会话**：第一次真实读取才启动一个本地子进程。专用线程运行 asyncio 事件循环，串行提交读请求；每次仍做 `list_tools`、检查 `READ_TOOLS` 白名单并实时取数，不缓存工具发现或查询结果。单次 RPC 交换仍使用 20 秒超时；识别为断线时，在该交换预算内重建并重试一次，再失败返回 `LocalToolError`。
+
+CLI 和其他默认 Harness runtime 退出时显式关闭；Streamlit 用 `st.cache_resource` 按记录库路径复用，释放缓存或进程退出时关闭。默认 `LocalMcpReadTools` 未注入传输时仍逐次启动；旧 Graph 的写路径仍用独立一次性进程与 grant，不进入常驻只读会话。
 
 ## 5. 失败与兜底
 
@@ -98,6 +102,7 @@ build_mcp_server(read, write=None)   # read 实例根本不注册写工具
 
 - 工具数 6（read 3 / proposal 1 / commit 1 / undo 1）
 - schema 校验、越权拒绝、grant 校验均有单测覆盖
+- MCP 只读回归覆盖三次查询只启动一次、每次重新发现，以及真实子进程退出后的单次重连。性能实测见[工程踩坑录](../pitfalls.md#p-61-mcp-读取每次启动子进程)。
 - **未验证**：真实 MCP 宿主（Claude Desktop / Codex）下的端到端连通性，只验证了本地 client 与 server 的协议契约
 
 ## 8. 未实现

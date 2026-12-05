@@ -1,6 +1,7 @@
 """精排与证据门槛：绝对相关性负责准入，相对分值只负责已准入证据的排序。"""
 
 import math
+import unicodedata
 from pathlib import Path
 from typing import Protocol, Sequence
 
@@ -9,6 +10,20 @@ from .retrieval import tokenize
 from .types import Chunk, RetrievalHit
 
 DEFAULT_LEXICAL_THRESHOLD = 0.68
+_SHORT_GUIDE_TOPICS = frozenset({"辅食", "奶瓶"})
+
+
+def lexical_fields(query: str, terms: set[str], chunk: Chunk) -> list[tuple[str, str]]:
+    """检索和解释页共用准入字段；泛词出现在预置问法里不代表能独立回答。"""
+    if sum(term.startswith("1:") for term in terms) < 3:
+        if unicodedata.normalize("NFKC", query).strip() not in _SHORT_GUIDE_TOPICS:
+            return []
+        # 两字入口是显式支持的主题；正文顺带提到该词不算出处。
+        fields = [("章节标题", chunk.heading)]
+    else:
+        fields = [("标题 + 正文", f"{chunk.heading}\n{chunk.text}")]
+    fields.extend((f"关键词「{keyword}」", keyword) for keyword in chunk.keywords)
+    return fields
 
 
 class Reranker(Protocol):
@@ -30,8 +45,6 @@ class LexicalReranker:
 
     def score(self, query: str, chunks: Sequence[Chunk]) -> list[float]:
         q = set(tokenize(query))
-        if sum(t.startswith("1:") for t in q) < 3:
-            return [0.0] * len(chunks)  # 「辅食」「奶瓶」只有主题，没有具体问题。
         # 双字锚点比散落的单字可靠（如「辅食」和「喝奶」）；没有锚点就拒答。
         weights = {term: 3 if term.startswith("2:") else 1 for term in q}
         total = sum(weights.values())
@@ -42,7 +55,8 @@ class LexicalReranker:
                 return 0.0
             return sum(weights[t] for t in shared) / total
 
-        return [max(coverage(text) for text in (f"{c.heading}\n{c.text}", *c.keywords)) for c in chunks]
+        return [max((coverage(text) for _, text in lexical_fields(query, q, chunk)), default=0.0)
+                for chunk in chunks]
 
 
 class CrossEncoderReranker:

@@ -7,6 +7,7 @@ import os
 import re
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, time, timedelta
+from pathlib import Path
 from typing import Callable, Iterator
 from uuid import uuid4
 
@@ -22,7 +23,7 @@ from src.memory.profile import ProfileConflict, SQLiteProfileStore
 from src.paths import ROOT, project_path, validate_runtime_path
 from src.runtime import DEEPSEEK_URL
 from src.skills.weekly_report import generate_weekly_report
-from src.tools.mcp_client import LocalMcpReadTools
+from src.tools.mcp_client import LocalMcpReadTools, PersistentStdioSession
 
 from context import Budget, CompressionStore, TurnLog
 
@@ -44,6 +45,7 @@ def open_harness(*, offline: bool = True, namespace: str = '', llm_client: LLMCl
                  session: str | None = None, guide_min_score: float | None = None,
                  jev_synthetic: bool = False, guide_router: GuideRouter | None = None,
                  context_budget: Budget | None = None,
+                 read_session_factory: Callable[[Path, Path], PersistentStdioSession] | None = None,
                  clock: Callable[[], datetime] = lambda: datetime.now(SHANGHAI)) -> Iterator[tuple[AutonomousAgent, AuditLog]]:
     """离线使用规则替身；默认库与旧 Graph 分开，不迁移或修改已有库。"""
     # 生产装配只接受显式合成演示开关；guide_router 注入用于进程内替身和离线契约测试。
@@ -115,7 +117,13 @@ def open_harness(*, offline: bool = True, namespace: str = '', llm_client: LLMCl
         # 对话轮次同理：只有具名会话才有「下次回来接着聊」这回事。
         turns = TurnLog(dialog_db, session_id) if session is not None else None
         profiles = SQLiteProfileStore(records)
-        read = LocalMcpReadTools(records, ROOT)
+        if read_session_factory is None:
+            read_session = PersistentStdioSession(records, ROOT)
+            stack.callback(read_session.close)
+        else:
+            # 注入者拥有会话生命周期，页面重跑时不能随单轮 runtime 关闭。
+            read_session = read_session_factory(records, ROOT)
+        read = LocalMcpReadTools(records, ROOT, transport=read_session)
         guide_invoker: KnowledgeInvoker | None = None
         guide_init_failed = False
 

@@ -105,15 +105,15 @@
 
 **谁在守**：`tests/test_harness.py::test_zero_lexical_threshold_does_not_admit_zero_evidence`。
 
-### P-09 精排有两道闸门，第二道不是 0.68
+### P-09 不能直接放开两字查询：泛词也会高分
 
 **现象**：文档曾只写「过不了 0.68 就一条都不给」，但「辅食」「奶瓶」这类查询从来查不出东西。
 
-**根因**：`LexicalReranker.score()` 有一行前置闸门——查询分词后单字 token 不足 3 个，直接返回全 0 分，**0.68 根本还没轮到**。实测 `score('辅食', 4 个切片)` 全是 `0.0`。
+**根因**：原实现查询分词后不同的单字 token 不足 3 个就判 0，「辅食」在 4 个切片上全为 `0.0`；但直接绕过长度闸门会让「宝宝」也从 `no_evidence` 变为 `grounded`，四个分数为 `[1.0, 1.0, 0.0, 1.0]`，仅靠 0.68 挡不住。
 
-**处理**：文档补上「两道闸门」，并说明这是**设计取舍**：纯主题词没有具体问题可匹配，硬给分就是矮子里拔将军。
+**处理**：只给精确匹配的「辅食」「奶瓶」开主题入口，仅使用章节标题或预置关键词，正文和文档名不参与；普通问句和默认门槛不变。
 
-**代价（如实记）**：两个字的问题永远查不出东西，包括问「奶瓶」查不到奶瓶那篇文档。
+**谁在守**：`tests/test_rag.py::test_short_guide_topics_require_supported_anchor_and_keep_rejections`、`test_short_guide_topic_ignores_body_only_match` 和 `tests/test_rag_lab.py::CoverageExplanationTests`。其他过短问法仍可能被拒，不是通用语义识别。
 
 ### P-10 覆盖度分母是整个查询，长问句天然吃亏
 
@@ -474,6 +474,20 @@ Python 3.12+ 改用 `onexc`。这类“写法过时但不报错”的问题只�
 ### P-60 Bash heredoc 里的删除命令会被安全策略拦
 
 写 md 时正文含另一套 shell 的删除命令字样，被拦。改用 `Write` 工具直接写文件即可。
+
+---
+
+### P-61 MCP 读取每次启动子进程
+
+**现象**：此前实测一次性读调用约 `2.6 s`，复用同一会话的纯 `call_tool` 只需 `4–5 ms`。两者计时范围不同：后者不含工具发现和应用内开销。
+
+**根因**：每次读调用都重新起 stdio 子进程、做握手和发现；周报读取两个窗口，就付两次冷启动成本。
+
+**改法**：仅 Harness 读路径懒启动、复用 stdio 会话，每次依然发现工具与实时读库。默认 runtime 退出时关闭，页面按记录库路径跨轮复用；读会话内串行、断线只重连一次。旧 Graph 的授权写入仍走一次性进程。
+
+**本次实测**：相同合成库和完整 `list_tools + call_tool` 口径，旧路径连续三次 `6206.557 / 7071.956 / 5584.475 ms`，新路径为 `5916.871 / 11.628 / 10.696 ms`。Harness 端到端查询 `5622.209 → 14.886 ms`、周报 `11570.574 → 17.510 ms`（新路径均已预热；新路径首次查询 `5488.768 ms`）。这是本机单次对照，不是 SLO。
+
+**谁在守**：`tests/test_harness_capabilities.py::test_persistent_reads_reuse_process_but_rediscover_every_call`、`test_persistent_read_reconnects_after_child_exit`。
 
 ---
 

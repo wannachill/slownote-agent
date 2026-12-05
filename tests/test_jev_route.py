@@ -213,7 +213,7 @@ class JevHarnessTests(unittest.TestCase):
                 self.assertEqual(before, snapshot(audit))
             factory.assert_called_once_with(timeout=2.0, trust_env=False, follow_redirects=False)
         self.assertEqual(sent, [QUESTION, OUT_OF_DOMAIN])
-        self.assertEqual(len(selections), 1)
+        self.assertEqual(selections, [], '默认只有一条达标证据，不应发起顾问模型请求')
         route_spans = [s for s in trace.spans if s['name'] == 'harness_guide_fast_route']
         self.assertEqual([s['code'] for s in route_spans], ['route_selected', 'route_selected'])
         self.assertFalse({'commit_record', 'undo_last'} & {s['name'] for s in trace.spans})

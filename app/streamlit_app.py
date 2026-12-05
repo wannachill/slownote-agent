@@ -4,6 +4,7 @@
 只是本次请求的副本——浏览器会话一断，它什么都不剩。
 """
 
+import atexit
 import hashlib
 import sqlite3
 import sys
@@ -18,6 +19,7 @@ from app.asr import TranscriptionError, load_model, transcribe_wav
 from harness import is_control
 from src.memory.profile import ProfileConflict
 from src.paths import validate_runtime_path
+from src.tools.mcp_client import PersistentStdioSession
 
 st.set_page_config(page_title="SlowNote · 育儿手记", layout="wide")
 
@@ -68,9 +70,22 @@ def voice_model():
     return load_model(validate_runtime_path("data/runtime/vosk-model-small-cn-0.22"))
 
 
+def close_read_session(session: PersistentStdioSession) -> None:
+    atexit.unregister(session.close)
+    session.close()
+
+
+@st.cache_resource(show_spinner=False, on_release=close_read_session)
+def read_session(db: Path, root: Path) -> PersistentStdioSession:
+    # 缓存键含真实库路径与项目根目录：同库共享只读连接，不共享其他 namespace 的库。
+    session = PersistentStdioSession(db, root)
+    atexit.register(session.close)
+    return session
+
+
 def web_runtime():
     # 与 CLI 同一套 harness：多轮历史、工具循环、审批写入、上下文预算与摘要落盘都在这条链路上。
-    return harness.open_harness(offline=offline, session=THREAD)
+    return harness.open_harness(offline=offline, session=THREAD, read_session_factory=read_session)
 
 
 def label_for(result) -> str:

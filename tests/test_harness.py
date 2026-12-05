@@ -18,7 +18,7 @@ except ImportError:              # `unittest discover -s tests` 时顶层就是 
     from support import temp_namespace
 
 from harness import ToolResult, open_harness
-from harness.agent import Decision, OpenAIClient, ToolCall
+from harness.agent import AutonomousAgent, Decision, OpenAIClient, ToolCall
 from harness.tools import ToolContext, ToolRegistry, ToolSpec, object_schema
 from rag import InvocationResult
 from src.observability.ledger import capture
@@ -361,7 +361,8 @@ class HarnessTests(unittest.TestCase):
         with patch.dict(os.environ, {'SLOWNOTE_RAG_LEXICAL_THRESHOLD': '0'}):
             agent, _ = self.runtime()
         self.assertEqual(agent.run('什么时候添加辅食').status, 'done')
-        for text in ('火星上有水吗', '辅食'):
+        self.assertEqual(agent.run('辅食').status, 'done', '受控短主题仍须有实际证据')
+        for text in ('火星上有水吗', '怎么办'):
             with self.subTest(text=text):
                 result = agent.run(text)
                 self.assertEqual(result.status, 'refused')
@@ -580,3 +581,59 @@ class ToolFeedbackLoopTests(unittest.TestCase):
         self.assertEqual(result.error, 'invalid_arguments')
         self.assertEqual(llm.decide.call_count, 1)  # 没有下一轮可供重试，直接失败。
         self.assertEqual(self.snapshot(audit), ([], [], []))
+
+
+class ToolLoopBudgetTests(unittest.TestCase):
+    @staticmethod
+    def _runtime():
+        registry = ToolRegistry()
+        reader = Mock(return_value=ToolResult(True, '已查询。'))
+        registry.register(ToolSpec('query_records', '查询记录', object_schema({}), reader))
+        llm = Mock()
+        agent = AutonomousAgent(llm=llm, registry=registry, clock=lambda: NOW, can_undo=lambda _: False)
+        return agent, llm, reader
+
+    @staticmethod
+    def _batch(turn, count):
+        return Decision(calls=tuple(ToolCall('query_records', {}, f'call-{turn}-{i}') for i in range(count)))
+
+    def test_endless_tool_loop_stops_at_twelve_calls(self):
+        for requested, executed, decisions in ((4, 12, 3), (7, 7, 2)):
+            with self.subTest(batch_size=requested):
+                agent, llm, reader = self._runtime()
+                llm.decide.side_effect = lambda *_: self._batch(llm.decide.call_count, requested)
+                with capture() as trace:
+                    result = agent.run('今天喝了多少奶')
+                self.assertEqual((result.status, result.error), ('rejected', 'tool_budget'), '总预算触发时必须拒绝')
+                self.assertEqual(reader.call_count, executed, '不得执行第 13 次，也不得执行超额批次的一部分')
+                self.assertEqual(len(result.steps), executed, '结果只保留实际执行的工具步骤')
+                self.assertEqual(llm.decide.call_count, decisions, '预算用尽后不再请求模型')
+                self.assertIn('本轮工具调用次数已达上限', result.text, '用户应知道如何缩减请求')
+                self.assertEqual(trace.spans[0]['code'], 'tool_budget', 'trace 必须保留固定错误码')
+
+    def test_deadline_stops_before_dispatching_more_work(self):
+        for stage, batch_size, expected_reads in (('model', 1, 0), ('last_round', 1, 1), ('same_batch', 2, 1)):
+            with self.subTest(expired_after=stage):
+                agent, llm, reader = self._runtime()
+                seconds = 0
+
+                def decide(*_):
+                    nonlocal seconds
+                    if stage == 'model':
+                        seconds = 60
+                    return self._batch(llm.decide.call_count, batch_size)
+
+                def read(*_args, **_kwargs):
+                    nonlocal seconds
+                    seconds = 60
+                    return ToolResult(True, '已查询。')
+
+                llm.decide.side_effect = decide
+                reader.side_effect = read
+                with patch('harness.agent.monotonic', side_effect=lambda: seconds), capture() as trace:
+                    result = agent.run('今天喝了多少奶', max_turns=1 if stage == 'last_round' else None)
+                self.assertEqual((result.status, result.error), ('rejected', 'run_timeout'), '达到 60 秒即停止')
+                self.assertEqual(llm.decide.call_count, 1, '过期后不能再发下一轮模型请求')
+                self.assertEqual(reader.call_count, expected_reads, '过期后不能派发新工具')
+                self.assertEqual(len(result.steps), expected_reads, '已执行的步骤不能丢失')
+                self.assertEqual(trace.spans[0]['code'], 'run_timeout', 'trace 必须保留固定错误码')

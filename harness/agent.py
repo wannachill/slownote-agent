@@ -8,6 +8,7 @@ import unicodedata
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from threading import RLock
+from time import monotonic
 from typing import Any, Callable, Mapping, Protocol, Sequence
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -42,6 +43,8 @@ SYSTEM_PROMPT = ('你是本地育儿记录助手。查询记录、生成周报�
 # 基础设施故障（tool_failed / guides_unavailable）、权限、确认、无证据等终态不重试。
 # 回灌只带固定错误码与固定文案，绝不回灌业务值、原话、异常正文或身份。
 MAX_RETRIES = 1
+MAX_TOOL_CALLS = 12
+RUN_DEADLINE_SECONDS = 60
 RETRYABLE_CODES = frozenset({'invalid_arguments', 'draft_mismatch'})
 _RETRY_HINT = {
     'invalid_arguments': '工具参数未通过校验，请检查必填项、类型和枚举后重试。',
@@ -438,8 +441,9 @@ class AutonomousAgent:
                     result = self._propose_default(baby_id, now)
                     self._trace_result(event, result)
                     return result
+            deadline = monotonic() + RUN_DEADLINE_SECONDS
             first = None if active else self._guide_fast_decision(user_text)
-            return self._run_model(user_text, baby_id, now, max_turns, first=first, history=history)
+            return self._run_model(user_text, baby_id, now, max_turns, deadline=deadline, first=first, history=history)
 
     def _guide_fast_decision(self, text: str) -> Decision | None:
         # 不是形状过滤：只有与预置字面量完全匹配的输入才能外发。
@@ -482,7 +486,7 @@ class AutonomousAgent:
         return masked.messages
 
     def _run_model(self, user_text: str, baby_id: str, now: datetime, max_turns: int | None,
-                   *, first: Decision | None = None,
+                   *, deadline: float, first: Decision | None = None,
                    history: Sequence[Mapping[str, Any]] | None = None) -> AgentResult:
         with span('harness_tool_scope', 'harness') as scope_event:
             scope = scope_for(user_text)
@@ -506,10 +510,18 @@ class AutonomousAgent:
         steps: list[AgentStep] = []
         context = ToolContext(baby_id, now, user_text, uuid4().hex)
         verified_read: str | None = None
+        tool_calls = 0
+        tool_budget = AgentResult('本轮工具调用次数已达上限，请缩小问题范围后重试。',
+                                  steps, error='tool_budget', status='rejected')
+        timeout = AgentResult('本轮处理已超时，请缩小问题范围后重试。',
+                              steps, error='run_timeout', status='rejected')
+        # 只在派发边界止损，不强制中断已进入的同步模型或工具调用。
         retries = 0  # 本次 run 已回灌的错误次数；每个失败最多给模型一次修正机会。
         limit = min(self.MAX_TURNS, max(1, max_turns)) if max_turns is not None else self.MAX_TURNS
         for turn in range(1, limit + 1):
             with decision_round(turn):
+                if monotonic() >= deadline:
+                    return timeout
                 if turn > 1:
                     # 第二轮起工具列表回到全量，schema 变大要挤占额度：每轮实测一次再发请求。
                     tools = self.registry.schemas()
@@ -522,6 +534,8 @@ class AutonomousAgent:
                             return AgentResult('上下文已超出预算，本轮未继续。请缩短提问或新开会话。',
                                                steps, error='context_over_budget', status='rejected')
                         messages = masked_messages
+                    if monotonic() >= deadline:
+                        return timeout
                 try:
                     if turn == 1 and first is not None:
                         decision = first
@@ -532,6 +546,8 @@ class AutonomousAgent:
                 except Exception:
                     LOGGER.warning('harness.model_failed')
                     return AgentResult('模型调用失败，请重试。', steps, error='model_failed', status='rejected')
+                if monotonic() >= deadline:
+                    return timeout
                 if not decision.calls:
                     # 窄视图下模型可能因为看不见要用的工具而说不出话：扩到全量再问一次，
                     # 把「漏召回」从功能失败降级成多一次调用。最后一轮不扩，避免空转到上限。
@@ -546,6 +562,9 @@ class AutonomousAgent:
                                        steps, error='ungrounded_response', status='refused')
                 if len(decision.calls) > 8:
                     return AgentResult('工具调用数量超出限制。', steps, error='tool_limit', status='rejected')
+                # 剩余预算装不下整批就不派发，避免只执行模型请求的一部分。
+                if tool_calls + len(decision.calls) > MAX_TOOL_CALLS:
+                    return tool_budget
                 # 预检整批权限：一个越权调用即拒绝整批，不留下半套提案。
                 for call in decision.calls:
                     spec = self.registry.get(call.name)
@@ -560,10 +579,15 @@ class AutonomousAgent:
                     'name': c.name, 'arguments': json.dumps(c.arguments, ensure_ascii=False)}} for c in decision.calls]
                 messages.append({'role': 'assistant', 'content': decision.text or None, 'tool_calls': assistant_calls})
                 for call in decision.calls:
+                    if monotonic() >= deadline:
+                        return timeout
                     if call.name == 'propose_record' and self._active(now):
                         return AgentResult('已有待确认草稿，请先确认、取消或更正。', steps, 'draft_pending', 'rejected')
+                    tool_calls += 1  # 校验失败和回灌后重新执行也消耗预算。
                     result = self.registry.call(call.name, call.arguments, context=context)
                     steps.append(AgentStep(turn, (call.name,), (result.code,)))
+                    if monotonic() >= deadline:
+                        return timeout
                     if not result.ok:
                         # 反馈闭环：可修正的工具失败把脱敏错误码回灌给模型一次，让其有界重试。
                         # 只回灌固定 code 与固定提示，绝不回灌原话、业务值、异常正文或身份。
@@ -594,4 +618,6 @@ class AutonomousAgent:
                             clip_event.code('obs_clipped')
                     messages.append({'role': 'tool', 'tool_call_id': call.id,
                                      'content': json.dumps(observation.payload, ensure_ascii=False)})
+                if tool_calls >= MAX_TOOL_CALLS:
+                    return tool_budget
         return AgentResult('已达到最大工具轮次，请缩小问题范围后重试。', steps, 'max_turns', 'rejected')

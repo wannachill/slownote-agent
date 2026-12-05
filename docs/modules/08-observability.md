@@ -1,6 +1,6 @@
 # 08 · 可观测
 
-> **状态：部分实现** ｜ 代码：`src/observability/ledger.py`（171 行）｜ 验证：`tests/test_harness_observability.py` 7 项
+> **状态：部分实现** ｜ 代码：`src/observability/ledger.py`（172 行）｜ 验证：`tests/test_harness_observability.py` 7 项
 
 ## 0. 速览（面试先看这一屏）
 
@@ -46,7 +46,7 @@ harness 层共 17 个事件名，下面按用途分组（旧 Graph 的节点名�
 
 | span | 层 | 覆盖什么 |
 |---|---|---|
-| `harness_turn` | entry | 一次用户轮次的总时长与终态 |
+| `harness_turn` | entry | 一次用户轮次的总时长与终态，预算退出分别标为 `tool_budget` / `run_timeout` |
 | `harness_completion` | model | 一次模型调用：token、延迟、是否失败 |
 | `harness_decide` / `harness_rule` / `harness_default` | harness | 决策阶段（真实 client / 规则替身 / 旧默认路径） |
 | `harness_tool_scope` / `harness_tool_scope_expand` | harness | 工具子集命中（`scope_*`）与窄视图空决策后的扩容（02） |
@@ -58,6 +58,7 @@ harness 层共 17 个事件名，下面按用途分组（旧 Graph 的节点名�
 | `harness_confirm` / `harness_undo` | harness | 宿主确认与撤销 |
 | `harness_guide_fast_route` | harness | Jev 快路由 |
 | `guide_advisor` / `unknown_tool` | harness | 健康顾问结果状态、越权工具名 |
+| `advisor_selection` | graph | 健康顾问实际执行筛选时记录；回退标记 `advisor_fallback`，不记模型正文、参数或异常原文 |
 | `<tool_name>` | tool | 单次工具执行（只记工具名与 code） |
 | `<node_name>` | graph | 旧 Graph 节点 |
 

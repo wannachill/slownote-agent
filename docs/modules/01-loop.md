@@ -1,6 +1,6 @@
 # 01 · Agent Loop（Harness）
 
-> **状态：已实现** ｜ 代码：`harness/agent.py`（595 行）、`harness/runtime.py`、`harness/tools.py` ｜ 验证：`tests/test_harness.py` 28 项 + `tests/test_text_flow.py` 9 项
+> **状态：已实现** ｜ 代码：`harness/agent.py`（623 行）、`harness/runtime.py`、`harness/tools.py` ｜ 验证：`tests/test_harness.py` 31 项 + `tests/test_text_flow.py` 9 项
 
 ## 0. 速览（面试先看这一屏）
 
@@ -11,8 +11,8 @@
   → ① 拼装上下文（context.pipeline：system + 摘要 + 最近 4 轮 + 本轮输入）
   → ② 模型决策（tool calling；离线走 RuleClient 规则替身）
   → ③ 权限预检（整批校验 kind ∈ {read, proposal}，任一越权则整批不执行）
-  → ④ 执行工具（单批 ≤8）→ 结果按结构截到 320 token 后回灌
-  → ⑤ 回到 ② 再决策，最多 6 轮
+  → ④ 执行工具（单批 ≤8，单次运行累计 ≤12）→ 结果按结构截到 320 token 后回灌
+  → ⑤ 回到 ② 再决策，最多 6 轮，60 秒后不再派发调用
   → ⑥ 终态分类：done / refused / rejected / max_turns
 ```
 
@@ -25,7 +25,7 @@
 3. **有界错误回灌**：只有 `invalid_arguments` / `draft_mismatch` 允许回灌 1 次，内容固定为错误码 + 固定提示；权限、确认、无据、基础设施错误一律终态。
 4. **无据即拒答**：没有通过校验的工具结果就返回 `ungrounded_response`，不展示模型自由发挥的知识。
 
-**关键参数**：`MAX_TURNS=6` · 单批 ≤8 调用 · `MAX_RETRIES=1` · `DRAFT_TTL=15min`
+**关键参数**：`MAX_TURNS=6` · 单批 ≤8 调用 · `MAX_TOOL_CALLS=12` · `RUN_DEADLINE_SECONDS=60` · `MAX_RETRIES=1` · `DRAFT_TTL=15min`
 
 ## 1. 职责边界
 
@@ -46,14 +46,16 @@
 
 | 机制 | 实现 | 位置 |
 |---|---|---|
-| 轮次上限 | `MAX_TURNS = 6`，可由参数收紧不可放宽 | `agent.py:167,430` |
-| 单批调用上限 | 一次决策超过 8 个工具调用即拒绝 | `agent.py:451` |
-| 权限预检 | 整批先校验 kind，任一越权则整批不执行，不留半套提案 | `agent.py:454-462` |
-| 有界回灌 | `MAX_RETRIES = 1`，仅 `invalid_arguments` / `draft_mismatch` 可重试 | `agent.py:38-39,473` |
+| 轮次上限 | `MAX_TURNS = 6`，可由参数收紧不可放宽 | `agent.py:185,520` |
+| 单批调用上限 | 一次决策超过 8 个工具调用即拒绝 | `agent.py:563` |
+| 累计调用上限 | 每次运行最多 12 次工具派发（含校验失败及修正重试）；剩余额度装不下整批时，不执行该批 | `agent.py:46,566,586,621` |
+| 挂钟上限 | 单调时钟计 60 秒，从快路由和上下文拼装之前开始；每轮开始及同步调用边界检查，不能强制中断已在执行的调用。宿主确认与撤销不走此循环 | `agent.py:444,488` |
+| 权限预检 | 整批先校验 kind，任一越权则整批不执行，不留半套提案 | `agent.py:568-577` |
+| 有界回灌 | `MAX_RETRIES = 1`，仅 `invalid_arguments` / `draft_mismatch` 可重试 | `agent.py:45,595` |
 | 回灌脱敏 | 固定文案 `_RETRY_HINT`，不回传异常正文或参数原值 | `agent.py` |
-| 无据拒答 | 没有通过校验的工具结果时返回 `ungrounded_response` / `refused` | `agent.py:445-447` |
-| 草稿互斥 | 已有待确认草稿时拒绝新的 propose | `agent.py:463` |
-| 真源恢复 | 冲突后从 checkpoint 重载，不信任内存态 | `agent.py:196` |
+| 无据拒答 | 没有通过校验的工具结果时返回 `ungrounded_response` / `refused` | `agent.py:559-562` |
+| 草稿互斥 | 已有待确认草稿时拒绝新的 propose | `agent.py:584-585` |
+| 真源恢复 | 冲突后从 checkpoint 重载，不信任内存态 | `agent.py:223` |
 
 `retry_on_tool_error` 只对真实 LLM 客户端为 `True`；`RuleClient` 为 `False`，因为规则替身没有"修正"能力，重试无意义。判断用 `getattr(...) is True`，避免 Mock 属性真值误触发。
 
@@ -75,14 +77,16 @@
 | 草稿版本不匹配（CAS 失败） | 回灌一次，提示重读真源 | 是 |
 | 请求越权工具 | 整批拒绝，`not_allowed`，不执行任何调用 | 是 |
 | 达到轮次上限 | `max_turns` + `rejected`，提示缩小问题 | 是 |
+| 工具总预算用尽或剩余额度不足 | `tool_budget` + `rejected`，不再派发；若最后一次调用已正常返回业务终态，则保留该终态 | `harness_turn` 固定 code |
+| 模型循环达到挂钟预算 | `run_timeout` + `rejected`，保留已执行步骤，不再派发 | `harness_turn` 固定 code |
 | 模型调用异常 | `model_failed` + `rejected`，不吞异常 | 是 |
 | 无任何工具证据 | `ungrounded_response` + `refused` | 是 |
 
 ## 5. 指标与现状
 
-- 全量单测 272 项通过，其中反馈闭环专项 6 项（`tests/test_harness.py::ToolFeedbackLoopTests`）
+- 全量单测 281 项通过，其中反馈闭环专项 6 项（`tests/test_harness.py::ToolFeedbackLoopTests`）
 - harness 评估 40/40（合成用例，独立分母）
-- 单轮工具星：`MAX_TURNS=6`、单批 ≤8、回灌 ≤1
+- 工具预算专项 2 项（`tests/test_harness.py::ToolLoopBudgetTests`）：第 12 次后不再请求模型，超额批次整批拒绝，模型或工具跨过 60 秒后停止派发。
 
 **未验证**：真实 DeepSeek 下的循环成功率、平均轮次、token 消耗。当前默认路径是 `RuleClient` 规则替身。
 
