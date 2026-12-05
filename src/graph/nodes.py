@@ -5,6 +5,7 @@ import sqlite3
 from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 
+from rag.rerank import is_short_guide_topic
 from src.agents.health_advisor import REFUSAL
 from src.guardrails.policy import (
     OLD_DEFAULT, QUESTION, WEEKLY, build_preview, build_read_request, draft_label,
@@ -58,7 +59,7 @@ def _rule_intent(turn: TurnInput) -> Intent | None:
     if read_window(text) or normalize(text, query=True) in WEEKLY or other_query(text):
         return "query"
     question = normalize(text, query=True)
-    if QUESTION.fullmatch(question) or question.startswith("指南:") or any(
+    if is_short_guide_topic(text) or QUESTION.fullmatch(question) or question.startswith("指南:") or any(
         word in question for word in ("辅食", "固体食物", "剩的奶", "剩的配方奶", "没喝完的奶", "瓶喂", "奶瓶喂")
     ):
         return "qa"

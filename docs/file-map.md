@@ -31,9 +31,9 @@
 | `app/` | 四个入口 + 语音转写，只做 I/O 与界面 | 5 | 917 | `agent_cli.py` |
 | `harness/` | 自主 Agent 支架：循环、工具、审批、审计、草稿 | 8 | 1383 | `runtime.open_harness()` |
 | `context/` | 上下文工程：估算→抽事实→分额度→压缩→拼装→落盘，外加观测遮蔽 | 8 | 1396 | `assemble()` |
-| `rag/` | 唯一检索链路：切片→向量→粗排→精排→准入 | 8 | 998 | `KnowledgeInvoker` |
-| `src/` | 旧确定性工作流 + 共享基础能力（策略、存储、模型、账本、评估） | 32 | 2330 | `src.runtime.open_runtime()` |
-| `tests/` | 全量离线单测，281 项 | 17 | 4603 | `unittest discover` |
+| `rag/` | 唯一检索链路：切片→向量→粗排→精排→准入 | 8 | 1002 | `KnowledgeInvoker` |
+| `src/` | 旧确定性工作流 + 共享基础能力（策略、存储、模型、账本、评估） | 32 | 2348 | `src.runtime.open_runtime()` |
+| `tests/` | 全量离线单测，285 项 | 17 | 4711 | `unittest discover` |
 | `docs/` | 架构、模块、ADR、面试稿、评估与证据 | 25 | — | 见 §3.7 |
 | `data/` | 语料、合成种子、本地运行产物 | 3 + 产物 | — | — |
 | `scripts/` | 录屏前离线自检脚本 | 1 | 208 | PowerShell |
@@ -94,7 +94,7 @@ rag/
 ├── chunking.py       133   # 结构化切片：按小节切、段落回退、重叠窗口、长度封顶、稳定 ID
 ├── embedding.py      131   # 可插拔向量化：默认 hash 字面向量，可显式切本地 BGE-M3
 ├── retrieval.py      113   # 混合粗排：BM25 + 向量双路召回，RRF 融合
-├── rerank.py         134   # 精排 + 绝对相关性门槛（0.68）决定准入，相对分只排已准入证据
+├── rerank.py         138   # 精排 + 绝对相关性门槛（0.68）决定准入，相对分只排已准入证据
 ├── store.py          210   # Chroma 持久化、索引指纹、同目录构建/回读锁与旧版本回收
 ├── invoke.py         201   # KnowledgeInvoker.index/invoke/inspect/close，三态 grounded/no_evidence/unavailable
 ├── types.py           56   # Chunk / RetrievalHit 内部契约，与 Graph 的 Evidence 解耦
@@ -109,7 +109,7 @@ src/
 ├── runtime.py         87   # open_runtime()：三个入口共用的模型/存储/检索装配；不含网络搜索
 ├── graph/                  # 旧 LangGraph 确定性工作流（对照层）
 │   ├── state.py      145   #   五层共享状态契约：TurnInput → IntentDecision → Draft → Review → Confirmation
-│   ├── nodes.py      260   #   节点实现：接输入、载上下文、规则意图、路由、提案、复核、确认、检索
+│   ├── nodes.py      261   #   节点实现：接输入、载上下文、规则意图、路由、提案、复核、确认、检索
 │   ├── workflow.py   100   #   拓扑：add_node/add_conditional_edges，运行时不把凭证放进状态
 │   ├── services.py    30   #   依赖注入容器：FeedingTools + 只读健康顾问
 │   ├── __main__.py    12   #   只编译图并打印 Mermaid，不跑业务
@@ -118,7 +118,7 @@ src/
 │   └── policy.py     137   # 确定性护栏：normalize、explicit_amount、should_clarify、validate_draft
 ├── tools/
 │   ├── sqlite_feeding.py 142  # 真实 SQLite 读写：固定参数化 SQL，不暴露给模型
-│   ├── mcp_client.py 235      # MCP client：逐次发现；可复用只读会话，授权写入仍用独立进程
+│   ├── mcp_client.py 252      # MCP client：逐次发现；可复用只读会话，授权写入仍用独立进程
 │   ├── mcp_server.py  80      # MCP stdio server：发现工具 ≠ 授权
 │   ├── contracts.py   35      # 受限业务操作与工具描述的数据契约
 │   └── grants.py       9      # 写入凭证只在受信后端签发，模型不持有
@@ -143,16 +143,16 @@ src/
 └── （各包 __init__.py，2–6 行，只写包职责，不建库不联网）
 ```
 
-### 3.6 `tests/` — 全量离线单测（281 项）
+### 3.6 `tests/` — 全量离线单测（285 项）
 
 ```
 tests/
 ├── test_context.py             589 / 73  # 估算、事实抽取、预算、压缩的可断言边界
 ├── test_harness.py             640 / 31  # 工具契约、SQLite 副作用、确认、错误回灌与循环预算
-├── test_harness_capabilities.py 397 / 19 # 本地 MCP 只读复用/重连、顾问隔离、跨进程草稿与默认值
+├── test_harness_capabilities.py 439 / 20 # 本地 MCP 只读复用/重连、顾问隔离、跨进程草稿与默认值
 ├── test_observe.py             294 / 26  # 截断不破坏结构、标量不改写、遮蔽幂等与如实报错
 ├── test_jev_route.py           263 / 10  # Jev 快路由：MockTransport 验协议与回退
-├── test_streamlit_rag.py       410 / 12  # 页面走 harness：三态标签、审批写入、刷新接续
+├── test_streamlit_rag.py       450 / 14  # 页面走 harness：三态标签、审批写入、刷新接续
 ├── test_context_store.py       223 / 18  # 摘要指纹/延长/饱和，对话库接续与 400 条上限
 ├── test_tool_scope.py          218 / 19  # 工具子集规则边界 + 紧预算下的实际收益
 ├── test_rag.py                 372 / 17  # 召回/拒答/出处与故障边界，旧版回收及双进程回读锁
@@ -161,7 +161,7 @@ tests/
 ├── test_harness_observability.py 152 / 7 # trace 结构、敏感字段隔离、用量只认可控输入
 ├── test_stage_three.py         113 /  5  # 阶段 3 smoke：stdio 协议、磁盘 checkpoint、画像、Chroma
 ├── test_support.py             164 / 10  # 临时目录收尾本身：删得掉、GC 不提前删、不误删固定目录或其他进程的活跃目录
-├── test_evals.py                92 /  5  # 评估指标与脱敏账本自身的回归
+├── test_evals.py               119 /  6  # 评估指标与脱敏账本自身的回归
 ├── test_scaffold.py             52 /  5  # 阶段 1 路由边界，无密钥无网络
 └── support.py                   258  —  # 测试专用：TempNamespace / release_chroma / sweep_stale
 ```

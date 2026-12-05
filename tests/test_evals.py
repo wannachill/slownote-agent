@@ -1,5 +1,7 @@
 """评估与脱敏账本自身的回归；不让合成数据或凭证混入 trace。"""
 import json
+import subprocess
+import sys
 import unittest
 from decimal import Decimal
 from pathlib import Path
@@ -60,6 +62,30 @@ class EvalMetricTests(unittest.TestCase):
             self.assertLess(interrupted["id"], write["id"])
             self.assertTrue(all(set(item) == {"id", "parent", "layer", "name", "status", "duration_ms"}
                                 for item in events.values()))
+
+    def test_failed_graph_cli_case_writes_report_and_trace_and_exits_one(self):
+        dataset = json.loads((ROOT / "src/evals/dataset.json").read_text("utf-8"))
+        case = next(case for case in dataset["cases"] if case["id"] == "SN-01")
+        case["expected"]["contains"] = ["故意设置为不会命中的回显"]
+        dataset.update(cases=[case], target_case_count=1)
+
+        with temp_namespace("eval-case-") as tmp:
+            dataset_path = Path(tmp) / "failing-case.json"
+            dataset_path.write_text(json.dumps(dataset, ensure_ascii=False), encoding="utf-8")
+            report_path = Path(tmp) / "report.json"
+            result = subprocess.run(
+                [sys.executable, "-B", "-X", "utf8", "-m", "src.evals.run",
+                 "--dataset", str(dataset_path), "--output", str(report_path)],
+                cwd=ROOT, capture_output=True, encoding="utf-8", timeout=60,
+            )
+            report = json.loads(report_path.read_text("utf-8"))
+            self.assertEqual(report["counts"]["cases"], 1)
+            self.assertEqual(report["counts"]["tasks_passed"], 0)
+            self.assertFalse(report["cases"][0]["task_pass"])
+            traces = [json.loads(line) for line in report_path.with_suffix(".trace.jsonl").read_text("utf-8").splitlines()]
+            self.assertEqual([trace["case_id"] for trace in traces], [case["id"]])
+            self.assertTrue(traces[0]["spans"], "失败样本仍须保留运行 trace")
+            self.assertEqual(result.returncode, 1, f"{result.stdout}\n{result.stderr}")
 
 
 class LedgerTests(unittest.TestCase):

@@ -230,6 +230,28 @@ class StreamlitHarnessTests(unittest.TestCase):
             return tuple(conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]
                          for table in ('feeding_records', 'other_records'))
 
+    def test_page_cache_release_closes_read_child(self):
+        from mcp.client import stdio
+
+        launch = stdio._create_platform_compatible_process
+        children = []
+
+        async def capture_child(**kwargs):
+            child = await launch(**kwargs)
+            children.append(child)
+            return child
+
+        with patch.object(stdio, '_create_platform_compatible_process', side_effect=capture_child):
+            app = self.app()
+            self.submit(app, '今天喝了多少奶')
+            self.assertEqual(self.result(app).status, 'done')
+            self.submit(app, '今天喝了多少奶')
+            self.assertEqual(self.result(app).status, 'done')
+        self.assertEqual(len(children), 1, '同库页面重跑应复用读子进程')
+        self.assertIsNone(children[0].returncode, '清缓存前读进程应保持运行')
+        cache_resource.clear()
+        self.assertIsNotNone(children[0].returncode, '清缓存应回收读子进程')
+
     def test_guide_states_map_to_distinct_labels(self):
         app = self.app()
         self.submit(app, '什么时候添加辅食？')
@@ -380,6 +402,24 @@ class LegacyGraphTests(unittest.TestCase):
         self.assertEqual(result.get('guide_status'), 'grounded')
         self.assertIn('chunk_id', result['evidence'][0])
         self.assertTrue((self.root / 'chroma').is_dir())
+
+    def test_legacy_graph_routes_both_short_topics_to_grounded_evidence(self):
+        with open_runtime(offline=True, namespace=self.root.name) as (agent, _):
+            for text, source in (('辅食', 'nhs-first-foods'), ('奶瓶', 'nhs-bottle')):
+                with self.subTest(text=text):
+                    result = agent.handle_turn(thread_id='short-guide', turn={
+                        'baby_id': 'demo', 'turn_id': uuid4().hex, 'source': 'text',
+                        'text': text, 'received_at': datetime.now(UTC),
+                    })
+                    self.assertEqual((result['status'], result.get('guide_status')), ('done', 'grounded'))
+                    self.assertEqual(result['evidence'][0]['source_id'], source)
+                    self.assertTrue(result['evidence'][0]['locator'])
+            rejected = agent.handle_turn(thread_id='short-guide', turn={
+                'baby_id': 'demo', 'turn_id': uuid4().hex, 'source': 'text',
+                'text': '宝宝', 'received_at': datetime.now(UTC),
+            })
+            self.assertEqual(rejected['status'], 'needs_clarification')
+            self.assertNotIn('evidence', rejected)
 
     def test_legacy_graph_citation_failure_falls_back_but_empty_selection_refuses(self):
         select = Mock(side_effect=[ModelResponseError('private provider response'), {'source_ids': []}])

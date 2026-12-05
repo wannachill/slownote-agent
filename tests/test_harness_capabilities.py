@@ -1,5 +1,6 @@
 """模块 C：真实本地 MCP、只读顾问隔离、跨进程作用域的草稿和默认值。"""
 
+import asyncio
 import json
 import sqlite3
 import unittest
@@ -7,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event
 from unittest.mock import Mock, patch
 
 from httpx import ReadTimeout
@@ -23,7 +24,7 @@ from src.agents.health_advisor import SYSTEM_PROMPT
 from src.memory.profile import ProfileConflict
 from src.observability.ledger import capture
 from src.paths import ROOT, validate_runtime_path
-from src.tools.mcp_client import LocalMcpReadTools, PersistentStdioSession
+from src.tools.mcp_client import LocalMcpReadTools, LocalToolError, PersistentStdioSession
 
 
 class CapabilityTests(unittest.TestCase):
@@ -75,6 +76,47 @@ class CapabilityTests(unittest.TestCase):
                 self.assertEqual(transport.starts, 2, '断线后只允许重建一次会话')
                 self.assertEqual(len(processes), 2, '必须经过真实的两次子进程启动')
         self.assertTrue(all(p.returncode is not None for p in processes), '关闭后不能遗留 MCP 子进程')
+
+    def test_read_deadline_covers_queue_and_preserves_timeout_recovery(self):
+        request = {'start_inclusive': self.now - timedelta(days=1), 'end_exclusive': self.now}
+        dispatched, cleanup_started = Event(), Event()
+        allow_cleanup = asyncio.Event()
+        with self.runtime() as (_, audit), closing(PersistentStdioSession(audit.path, ROOT)) as transport:
+            read = LocalMcpReadTools(audit.path, ROOT, transport=transport)
+            first = read.summarize_records('b1', request)
+            stop = transport._stop
+
+            async def stalled_request(*args):
+                dispatched.set()
+                await asyncio.sleep(30)
+
+            async def paused_stop(*, cancel=False):
+                cleanup_started.set()
+                await allow_cleanup.wait()
+                await stop(cancel=cancel)
+
+            with ThreadPoolExecutor(max_workers=2) as pool, \
+                    patch('src.tools.mcp_client.MCP_TIMEOUT_SECONDS', 1), \
+                    patch.object(transport, '_request', side_effect=stalled_request) as dispatch, \
+                    patch.object(transport, '_stop', side_effect=paused_stop):
+                try:
+                    running = pool.submit(read.summarize_records, 'b1', request)
+                    self.assertTrue(dispatched.wait(3), '第一个读请求应进入会话')
+                    queued = pool.submit(read.summarize_records, 'b1', request)
+                    self.assertTrue(cleanup_started.wait(3), '运行中的请求超时后应开始清理')
+                    for call in (running, queued):
+                        with self.assertRaises(LocalToolError) as failure:
+                            call.result(timeout=3)
+                        self.assertIsInstance(failure.exception.__cause__, TimeoutError)
+                    self.assertEqual(dispatch.await_count, 1, '排队超时的请求不应派发')
+                    self.assertEqual(transport.starts, 1, '旧进程清理期间不得重启')
+                finally:
+                    transport._loop.call_soon_threadsafe(allow_cleanup.set)
+
+            recovered = read.summarize_records('b1', request)
+            reused = read.summarize_records('b1', request)
+            self.assertEqual((recovered, reused), (first, first), '同一会话恢复后应继续读到相同的库')
+            self.assertEqual(transport.starts, 2, '恢复只需启动一个新进程，后续请求继续复用')
 
     def test_real_mcp_weekly_skill_compares_only_covered_weeks_and_is_baby_scoped(self):
         with self.runtime() as (agent, audit):

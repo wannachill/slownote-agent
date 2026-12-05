@@ -74,7 +74,7 @@ build_mcp_server(read, write=None)   # read 实例根本不注册写工具
 
 这不是配置约束，而是进程级隔离：read 进程不注册写工具。健康顾问只接收候选指南证据，不持有 MCP client。
 
-**自主 Harness 的 MCP 读取会话**：第一次真实读取才启动一个本地子进程。专用线程运行 asyncio 事件循环，串行提交读请求；每次仍做 `list_tools`、检查 `READ_TOOLS` 白名单并实时取数，不缓存工具发现或查询结果。单次 RPC 交换仍使用 20 秒超时；识别为断线时，在该交换预算内重建并重试一次，再失败返回 `LocalToolError`。
+**自主 Harness 的 MCP 读取会话**：第一次真实读取才启动一个本地子进程。专用线程运行 asyncio 事件循环，串行提交读请求；每次仍做 `list_tools`、检查 `READ_TOOLS` 白名单并实时取数，不缓存工具发现或查询结果。每个读取请求从进入传输层起共享 20 秒预算，包含等锁、启动、发现、读取和断线重试。预算耗尽返回 `LocalToolError`。超时后的子进程清理继续持锁，清理完成后，尚有预算的请求可以启动新进程。
 
 CLI 和其他默认 Harness runtime 退出时显式关闭；Streamlit 用 `st.cache_resource` 按记录库路径复用，释放缓存或进程退出时关闭。默认 `LocalMcpReadTools` 未注入传输时仍逐次启动；旧 Graph 的写路径仍用独立一次性进程与 grant，不进入常驻只读会话。
 

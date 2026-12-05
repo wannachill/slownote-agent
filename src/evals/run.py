@@ -263,7 +263,7 @@ def main() -> int:
     print(json.dumps(metrics, ensure_ascii=False, indent=2))
     print(f"Report:  {project_path(args.output)}")
     print(f"Trace:   {project_path(args.output).with_suffix('.trace.jsonl')}")
-    return 0
+    return 0 if metrics["task_completion_rate"] == 1.0 else 1
 
 
 if __name__ == "__main__":

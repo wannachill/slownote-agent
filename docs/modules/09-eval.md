@@ -11,10 +11,10 @@
   → ① harness 40 条：逐轮断言 route_ok / status_ok / draft_ok / db_ok
   → ② 旧 Graph 40 条：意图分类、槽位 F1、工具成功率、幻觉代理
   → ③ 报告落盘：每条用例的 checks 与脱敏 trace，可回看
-  → ④ 全量单测 281 项作为逻辑回归（unittest discover）
+  → ④ 全量单测 285 项作为逻辑回归（unittest discover）
 ```
 
-**技术栈与模型**：unittest（281 项）· 自写 `src/evals/run.py` 与 `src/evals/harness_run.py`（不用 pytest-benchmark）· 默认执行路径是 `RuleClient` 规则替身，**不是真实模型** · 无 LLM-as-judge、无留出集 · 测试临时目录由 `tests/support.py` 统一收尾（停 Chroma → gc → 重试删），跑完不留垃圾
+**技术栈与模型**：unittest（285 项）· 自写 `src/evals/run.py` 与 `src/evals/harness_run.py`（不用 pytest-benchmark）· 默认执行路径是 `RuleClient` 规则替身，**不是真实模型** · 无 LLM-as-judge、无留出集 · 测试临时目录由 `tests/support.py` 统一收尾（停 Chroma → gc → 重试删），跑完不留垃圾
 
 **核心要点**
 
@@ -23,7 +23,7 @@
 3. **`db_ok` 直接查 SQLite 终态**：不信模型的自述，写入 / 未写入 / 已撤销都以库为准。
 4. **答得好不好目前证明不了**：没有 judge、没有人工标注锚点。硬要说质量，就先做 30 条人工标注算 κ，κ < 0.6 的 judge 只能粗筛不能自证。
 
-**关键参数**：2 套 × 40 条 · harness 每轮 4 个 check · 全量单测 281 项 · Graph 幻觉代理 0/14、工具 19/19 · harness 事实错配代理 0/13、工具 49/49
+**关键参数**：2 套 × 40 条 · harness 每轮 4 个 check · 全量单测 285 项 · Graph 幻觉代理 0/14、工具 19/19 · harness 事实错配代理 0/13、工具 49/49
 
 ## 1. 职责边界
 
@@ -46,7 +46,7 @@
 | 旧 Graph | `python -m src.evals.run` | 40 | 确定性工作流：意图、槽位、工具、端到端、幻觉代理 | 40/40；工具 19/19；幻觉代理 0/14 |
 | harness | `python -m src.evals.harness_run` | 40 | 自主循环：路由、状态、草稿、DB 终态 | 40/40；工具 49/49；事实错配代理 0/13 |
 
-两套跑的是不同执行路径，用例不同、失败含义不同。合并成一个分数会让"改坏了哪一层"变得不可见——这是我不合并的唯一理由，也是面试里最能体现工程判断的一点。
+两套跑的是不同执行路径，用例不同、失败含义不同。旧 Graph 在评估完成后写入报告和 trace，全通过退出 `0`，存在失败样本退出 `1`，配置或运行导致评估未完成时退出 `2`。合并成一个分数会让"改坏了哪一层"变得不可见——这是我不合并的唯一理由，也是面试里最能体现工程判断的一点。
 
 ## 3. 断言维度
 
@@ -87,7 +87,7 @@
 
 | 项 | 值 | 性质 |
 |---|---|---|
-| 全量单测 | 281/281 | 逻辑回归，可复现（`python -m unittest discover -s tests`） |
+| 全量单测 | 285/285 | 逻辑回归，可复现（`python -m unittest discover -s tests`） |
 | 旧 Graph 40 条 | 40/40 | 合成开发集 |
 | harness 40 条 | 40/40 | 合成开发集 |
 | 事实核验代理 | Graph 0/14；harness 0/13 | 两套口径各自计数，非人工判定 |

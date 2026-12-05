@@ -7,6 +7,7 @@ from threading import Lock, Thread
 from datetime import datetime
 from pathlib import Path
 from secrets import token_bytes
+from time import monotonic
 from typing import Literal
 
 from anyio import BrokenResourceError, ClosedResourceError, EndOfStream
@@ -122,9 +123,12 @@ class PersistentStdioSession:
             await asyncio.gather(self._owner, return_exceptions=True)
             self._owner = self._requests = None
 
-    async def _exchange(self, name: str | None, arguments: dict[str, object] | None):
+    async def _exchange(self, name: str | None, arguments: dict[str, object] | None, deadline: float):
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise LocalToolError("local MCP exchange failed") from TimeoutError()
         try:
-            async with asyncio.timeout(MCP_TIMEOUT_SECONDS):
+            async with asyncio.timeout(remaining):
                 for attempt in range(2):
                     try:
                         return await self._request(name, arguments)
@@ -146,14 +150,27 @@ class PersistentStdioSession:
     def exchange(self, name: str | None, arguments: dict[str, object] | None = None):
         if name is not None and name not in READ_TOOLS:
             raise LocalToolError("tool not allowed")
-        with self._lock:
+        budget = MCP_TIMEOUT_SECONDS
+        deadline = monotonic() + budget
+        if not self._lock.acquire(timeout=budget):
+            raise LocalToolError("local MCP exchange failed") from TimeoutError()
+        try:
             if self._closed:
                 raise LocalToolError("local MCP exchange failed")
             if self._loop is None:
                 self._loop = asyncio.new_event_loop()
                 self._thread = Thread(target=self._loop.run_forever, name="slownote-mcp-read", daemon=True)
                 self._thread.start()
-            return asyncio.run_coroutine_threadsafe(self._exchange(name, arguments), self._loop).result()
+            exchange = asyncio.run_coroutine_threadsafe(self._exchange(name, arguments, deadline), self._loop)
+        except BaseException:
+            self._lock.release()
+            raise
+        # 调用方可先收到超时，事件循环仍持锁，直到旧子进程清理完毕。
+        exchange.add_done_callback(lambda _: self._lock.release())
+        try:
+            return exchange.result(timeout=max(0.0, deadline - monotonic()))
+        except TimeoutError as error:
+            raise LocalToolError("local MCP exchange failed") from error
 
     def close(self) -> None:
         with self._lock:

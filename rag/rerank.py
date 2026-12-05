@@ -13,10 +13,14 @@ DEFAULT_LEXICAL_THRESHOLD = 0.68
 _SHORT_GUIDE_TOPICS = frozenset({"辅食", "奶瓶"})
 
 
+def is_short_guide_topic(query: str) -> bool:
+    return unicodedata.normalize("NFKC", query).strip() in _SHORT_GUIDE_TOPICS
+
+
 def lexical_fields(query: str, terms: set[str], chunk: Chunk) -> list[tuple[str, str]]:
     """检索和解释页共用准入字段；泛词出现在预置问法里不代表能独立回答。"""
     if sum(term.startswith("1:") for term in terms) < 3:
-        if unicodedata.normalize("NFKC", query).strip() not in _SHORT_GUIDE_TOPICS:
+        if not is_short_guide_topic(query):
             return []
         # 两字入口是显式支持的主题；正文顺带提到该词不算出处。
         fields = [("章节标题", chunk.heading)]

@@ -84,7 +84,7 @@
 
 ## 5. 指标与现状
 
-- 全量单测 281 项通过，其中反馈闭环专项 6 项（`tests/test_harness.py::ToolFeedbackLoopTests`）
+- 全量单测 285 项通过，其中反馈闭环专项 6 项（`tests/test_harness.py::ToolFeedbackLoopTests`）
 - harness 评估 40/40（合成用例，独立分母）
 - 工具预算专项 2 项（`tests/test_harness.py::ToolLoopBudgetTests`）：第 12 次后不再请求模型，超额批次整批拒绝，模型或工具跨过 60 秒后停止派发。
 

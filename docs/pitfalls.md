@@ -487,7 +487,9 @@ Python 3.12+ 改用 `onexc`。这类“写法过时但不报错”的问题只�
 
 **本次实测**：相同合成库和完整 `list_tools + call_tool` 口径，旧路径连续三次 `6206.557 / 7071.956 / 5584.475 ms`，新路径为 `5916.871 / 11.628 / 10.696 ms`。Harness 端到端查询 `5622.209 → 14.886 ms`、周报 `11570.574 → 17.510 ms`（新路径均已预热；新路径首次查询 `5488.768 ms`）。这是本机单次对照，不是 SLO。
 
-**谁在守**：`tests/test_harness_capabilities.py::test_persistent_reads_reuse_process_but_rediscover_every_call`、`test_persistent_read_reconnects_after_child_exit`。
+**超时与排队**：同库对照中，旧实现在首个请求超时清理期间让第二个请求等锁 22.000 秒，后者总耗时 27.110 秒。现在从请求进入传输层起计算 20 秒预算，计入排队与断线重试。旧子进程清理期间保留锁，排队超时的请求退出，后续请求可在清理后重建会话。修复后以真实子进程注入 35 秒停顿，运行中的请求和排队请求分别在 20.016 秒和 20.000 秒返回超时。同一会话对象随后成功读取并复用新进程。
+
+**谁在守**：`tests/test_harness_capabilities.py::test_persistent_reads_reuse_process_but_rediscover_every_call`、`test_persistent_read_reconnects_after_child_exit`、`test_read_deadline_covers_queue_and_preserves_timeout_recovery`。页面 `test_page_cache_release_closes_read_child` 验证缓存释放后回收子进程。
 
 ---
 
@@ -502,8 +504,8 @@ Python 3.12+ 改用 `onexc`。这类“写法过时但不报错”的问题只�
 | 旧版本集合回收 | [已修，三条回归守护](#p-16-旧版本集合不回收直接回收又会撞上并发回读) | 缺有效时间戳、宽限期内或回收失败的集合仍可能留存 |
 | 对话库 400 条上限 | 显式取舍 | 超长会话时被丢的轮次连同其事实一起消失 |
 | 真实 DeepSeek live 未验证 | 明确的验证边界 | 任何“模型准确率”的说法都必须带上“离线规则替身” |
-| `except Exception` 共 18 处 | 多数是 fail-closed 且有各自文案 | 把“检索故障”降级成“无证据”这一类，仍然是最高风险面 |
-| Chroma HNSW 偶发错误 | 根因已定位（P-01/P-02）并加固 | 若再有新测试复制 `TemporaryDirectory` 的旧写法 |
+| 宽泛异常捕获 | 多数是 fail-closed 且有各自文案 | 把“检索故障”降级成“无证据”这一类，仍然是最高风险面 |
+| Chroma HNSW 偶发错误 | P-01/P-02 已定位临时目录提前清理和句柄泄漏两类触发因素。冻结演示里同快照复跑通过的报错仍待归因 | 再现时保存原 client 的按 ID 回读、向量回读及关闭重开对照 |
 
 ---
 
