@@ -236,6 +236,70 @@ class RagTests(unittest.TestCase):
         finally:
             orphan.close()
 
+    def test_hnsw_readback_recovers_after_reopening_same_index(self) -> None:
+        import chromadb
+        from chromadb.api.models.Collection import Collection
+        from chromadb.errors import InternalError
+
+        chunks = self.chunks()
+        real_get = Collection.get
+        for phase in ("load", "rebuild_and_load"):
+            with self.subTest(phase=phase):
+                store = RAGStore(self.chroma_dir / phase)
+                self.addCleanup(store.close)
+                if phase == "load":
+                    store.rebuild(chunks, self.backend)
+                original_client = store._get_client()
+                original_get = Mock(side_effect=InternalError(
+                    "Error executing plan: Internal error: Error creating hnsw segment reader: Nothing found on disk"
+                ))
+
+                def read(collection, **kwargs):
+                    if store._client is original_client:
+                        return original_get(**kwargs)
+                    return real_get(collection, **kwargs)
+
+                with patch.object(Collection, "get", autospec=True, side_effect=read) as get, \
+                        patch.object(original_client, "close", wraps=original_client.close) as close, \
+                        patch.object(chromadb, "PersistentClient", wraps=chromadb.PersistentClient) as reopen:
+                    if phase == "load":
+                        vectors = store.load(chunks, self.backend)
+                    else:
+                        count, vectors = store.rebuild_and_load(chunks, self.backend)
+                        self.assertEqual(count, len(chunks), "重开后应正常发布构建完成的集合")
+
+                self.assertEqual(close.call_count, 1, "必须关闭原 client")
+                self.assertEqual(reopen.call_count, 1, "只允许重开一次")
+                self.assertEqual(reopen.call_args.kwargs["path"], str(store.chroma_dir), "必须重开同一索引目录")
+                self.assertEqual(original_get.call_count, 1, "原 client 上不重复回读")
+                self.assertEqual(get.call_args_list[0].kwargs, get.call_args_list[1].kwargs, "重试须回读相同 ID 和字段")
+                self.assertEqual(get.call_count, 2 if phase == "load" else 3, "回读只重试一次，构建后照常加载")
+                self.assertEqual(len(vectors), len(chunks), "回读向量必须完整")
+                self.assertEqual(vectors, store.load(chunks, self.backend), "恢复后返回的向量应与持久化结果相同")
+
+    def test_hnsw_readback_propagates_second_failure_without_another_reopen(self) -> None:
+        import chromadb
+        from chromadb.api.models.Collection import Collection
+        from chromadb.errors import InternalError
+
+        store = RAGStore(self.chroma_dir)
+        self.addCleanup(store.close)
+        chunks = self.chunks()
+        store.rebuild(chunks, self.backend)
+        original_client = store._get_client()
+        message = "Error creating hnsw segment reader: Nothing found on disk"
+        retry_error = InternalError(message)
+        with patch.object(Collection, "get", autospec=True, side_effect=[InternalError(message), retry_error]) as get, \
+                patch.object(original_client, "close", wraps=original_client.close) as close, \
+                patch.object(chromadb, "PersistentClient", wraps=chromadb.PersistentClient) as reopen:
+            with self.assertRaises(InternalError, msg="回读重试仍失败，应沿原错误路径上抛") as failure:
+                store.load(chunks, self.backend)
+
+        self.assertIs(failure.exception, retry_error, "应传播重试时的异常")
+        self.assertEqual(close.call_count, 1, "只关闭原 client 一次")
+        self.assertEqual(reopen.call_count, 1, "重试失败后不可再次重开")
+        self.assertEqual(get.call_count, 2, "向量字段最多读取两次")
+
     def test_half_built_version_is_unavailable_until_successful_retry(self) -> None:
         store = RAGStore(self.chroma_dir)
         self.addCleanup(store.close)

@@ -81,15 +81,20 @@ class RAGStore:
             yield
 
     def _get_client(self):
-        import chromadb
-        from chromadb.config import Settings
-
         if self._client is None:
             with self._directory_lock():
-                if self._client is None:
-                    self._client = chromadb.PersistentClient(
-                        path=str(self.chroma_dir), settings=Settings(anonymized_telemetry=False),
-                    )
+                return self._client_locked()
+        return self._client
+
+    def _client_locked(self):
+        """调用方已经持有目录锁，首开和恢复都复用此入口。"""
+        if self._client is None:
+            import chromadb
+            from chromadb.config import Settings
+
+            self._client = chromadb.PersistentClient(
+                path=str(self.chroma_dir), settings=Settings(anonymized_telemetry=False),
+            )
         return self._client
 
     def close(self) -> None:
@@ -129,23 +134,37 @@ class RAGStore:
         by_id = dict(zip(returned_ids, vecs, strict=True))
         return [by_id[cid] for cid in ids]  # Chroma 不保证按传入的 ID 顺序返回。
 
+    def _read_vectors_with_reopen(self, collection, ids: list[str], *, dimension: int):
+        """持目录锁回读；恢复后把新集合句柄交还调用方。"""
+        from chromadb.errors import InternalError
+
+        try:
+            return collection, self._read_vectors(collection, ids, dimension=dimension)
+        except InternalError as error:
+            if "Error creating hnsw segment reader: Nothing found on disk" not in str(error):
+                raise
+            name = collection.name
+            self.close()
+            collection = self._client_locked().get_collection(name, embedding_function=None)
+            return collection, self._read_vectors(collection, ids, dimension=dimension)
+
     def rebuild(self, chunks: Sequence[Chunk], backend: EmbeddingBackend) -> int:
         """确保此版本就绪；完整版本可重用，失败版本没有 ready 标记。"""
         if not chunks:
             return 0
-        client = self._get_client()
+        self._get_client()
         with self._directory_lock():
-            return self._rebuild(client, chunks, backend)
+            return self._rebuild(self._client_locked(), chunks, backend)
 
     def rebuild_and_load(self, chunks: Sequence[Chunk], backend: EmbeddingBackend) -> tuple[int, list[list[float]]]:
         """持同一把锁直到向量读入内存，避免版本确认就绪后、回读前被回收。"""
         if not chunks:
             return 0, []
         # 首开自己持锁；先取得 client，再进集合操作的临界区，不嵌套获取同一把锁。
-        client = self._get_client()
+        self._get_client()
         with self._directory_lock():
-            count = self._rebuild(client, chunks, backend)
-            return count, self._load(client, chunks, backend)
+            count = self._rebuild(self._client_locked(), chunks, backend)
+            return count, self._load(self._client_locked(), chunks, backend)
 
     def _rebuild(self, client, chunks: Sequence[Chunk], backend: EmbeddingBackend) -> int:
         ids = self._ids(chunks)
@@ -159,10 +178,10 @@ class RAGStore:
         vectors = validate_vectors(embed_chunks(chunks, backend), len(ids))
         collection.upsert(ids=ids, embeddings=vectors, documents=[c.text for c in chunks],
                           metadatas=[{"source_id": c.source_id, "locator": c.locator} for c in chunks])
-        self._read_vectors(collection, ids, dimension=len(vectors[0]))
+        collection, _ = self._read_vectors_with_reopen(collection, ids, dimension=len(vectors[0]))
         now = time()
         collection.modify(metadata={"version": version, "dimension": len(vectors[0]), "ready": True, "built_at": now})
-        self._prune_old_versions(client, name, now)
+        self._prune_old_versions(self._client_locked(), name, now)
         return len(ids)
 
     @staticmethod
@@ -194,9 +213,9 @@ class RAGStore:
         """只加载期望版本；不存在、写入中或维度错误时失败，而非回退到旧语料。"""
         if not chunks:
             return []
-        client = self._get_client()
+        self._get_client()
         with self._directory_lock():
-            return self._load(client, chunks, backend)
+            return self._load(self._client_locked(), chunks, backend)
 
     def _load(self, client, chunks: Sequence[Chunk], backend: EmbeddingBackend) -> list[list[float]]:
         ids = self._ids(chunks)
@@ -206,4 +225,5 @@ class RAGStore:
         dimension = metadata.get("dimension")
         if metadata.get("ready") is not True or metadata.get("version") != version or type(dimension) is not int:
             raise ValueError("index version is not ready")
-        return self._read_vectors(collection, ids, dimension=dimension)
+        _, vectors = self._read_vectors_with_reopen(collection, ids, dimension=dimension)
+        return vectors
