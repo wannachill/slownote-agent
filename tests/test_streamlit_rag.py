@@ -280,6 +280,20 @@ class LegacyGraphTests(unittest.TestCase):
                          ('refused', 'no_evidence'), '正常空选择仍然拒答')
         self.assertNotIn('evidence', rejected, '拒答不能附上被排除的候选')
 
+    def test_legacy_graph_leftover_milk_question_retains_citation_and_original_text(self):
+        with open_runtime(offline=True, namespace=self.root.name) as (agent, _):
+            result = agent.handle_turn(thread_id='leftover-guide', turn={
+                'baby_id': 'demo', 'turn_id': uuid4().hex, 'source': 'text',
+                'text': '喝剩的奶还能留到下次吗？', 'received_at': datetime.now(UTC),
+            })
+        self.assertEqual((result['status'], result.get('guide_status')), ('done', 'grounded'),
+                         'SN-35 必须通过真实 Graph 路径返回有据答案')
+        self.assertEqual([item['citation'] for item in result['evidence']], ['nhs-bottle-1'],
+                         '引用必须仍是原始剩奶处理节')
+        self.assertEqual(result['text'],
+                         'NHS 建议在本次奶瓶喂养结束后倒掉瓶中剩下的配方奶或母乳，并按次准备。 [1]\n\n'
+                         '仅为一般指南信息，不作个体化健康判断。', '原有回答契约不变')
+
 
 if __name__ == '__main__':
     unittest.main()

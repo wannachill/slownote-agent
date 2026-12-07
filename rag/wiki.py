@@ -68,6 +68,9 @@ def is_short_guide_topic(query: str) -> bool:
 
 def _query_anchor(question: str) -> str:
     anchor = unicodedata.normalize("NFKC", question).casefold()
+    # 只归一化完整的剩奶续喂问法；冷藏、时限等额外限定仍须通过原文支持检查。
+    if re.fullmatch(r"(?:喝剩的奶|剩奶)还能留到下次吗\??", anchor.strip()):
+        return "剩奶"
     for filler in sorted(_QUERY_FILLERS, key=len, reverse=True):
         anchor = anchor.replace(filler, "")
     return "".join(char for char in anchor if char.isalnum())

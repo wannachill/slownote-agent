@@ -221,6 +221,20 @@ class HarnessTests(unittest.TestCase):
         self.assertIn('120 mL', agent.run('今天喝了多少奶', baby_id='b1').text)
         self.assertIn('100 mL', agent.run('昨天喝了多少奶', baby_id='b1').text)
 
+    def test_leftover_milk_question_navigates_to_evidence_without_writes(self):
+        agent, audit = self.runtime()
+        result = agent.run('喝剩的奶还能留到下次吗？', baby_id='b1')
+        self.assertEqual(steps(result), ['list_guide_pages', 'read_guide_page'],
+                         'harness 仍须先列目录再读页')
+        self.assertEqual((result.status, result.error), ('done', None), '已支持问法不应误拒答')
+        self.assertEqual([item['citation'] for item in result.evidence], ['nhs-bottle-1'],
+                         '两套入口必须沿用同一原节引用')
+        self.assertIn('倒掉', result.text, '回答必须包含原节建议，不外推保存期限')
+        rejected = agent.run('喝剩的奶冷藏后还能留到下次吗？', baby_id='b1')
+        self.assertEqual((rejected.status, rejected.evidence), ('refused', []),
+                         '工具路径也必须拒绝未支持的限定问题')
+        self.assertEqual(self.snapshot(audit), ([], [], []), '指南问答不得写业务记录或审计')
+
     def test_audit_and_undo_failures_roll_back_and_log_without_payload(self):
         agent, audit = self.runtime()
         p = agent.run('刚喝了120毫升', baby_id='sensitive-baby')
