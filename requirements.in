@@ -4,7 +4,6 @@ langgraph-checkpoint-sqlite>=3,<4
 openai>=2,<3
 httpx>=0.28,<0.29
 mcp>=1,<2
-chromadb>=1,<2
 streamlit>=1.40,<2
 langsmith>=0.4,<1
 python-dotenv>=1,<2

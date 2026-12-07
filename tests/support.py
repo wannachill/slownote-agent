@@ -1,25 +1,22 @@
-"""测试用的临时 namespace：建在 data/runtime 下，销毁前先把 Chroma 彻底停掉。
+"""测试用的临时 namespace：用 PID 归属保护并可靠清理测试目录。
 
 为什么需要这个
 --------------
-`tempfile.TemporaryDirectory` 收尾时只做 `shutil.rmtree(ignore_errors=True)`。在 Windows 上，
-Chroma 的 HNSW 索引（`data_level0.bin` 等）是内存映射文件，只要还有 system 没 stop，句柄就还挂着，
-删除会失败；`ignore_cleanup_errors=True` 把失败吞掉，于是每跑一轮测试就在 `data/runtime/` 里
-留下几十个几百 KB 的目录——2026-12-01 清出过 1712 项、745MB。
+`tempfile.TemporaryDirectory` 收尾时只做 `shutil.rmtree(ignore_errors=True)`，删除失败会被吞掉，
+于是测试可能在 `data/runtime/` 留下目录。
 
 还有第二个坑：`TemporaryDirectory.__del__` 会在对象被回收时删除目录。测试里常见的写法是
 `tmp = self.enterContext(TemporaryDirectory(...))`，只取 `tmp.name` 就丢掉引用——于是目录可能在
-测试体执行到一半时被删，Chroma 读段时报 `Nothing found on disk`。这个类**没有 `__del__`**，
-删除只发生在显式 `cleanup()`，从根上避开这个竞态。
+测试体执行到一半时被删。这个类**没有 `__del__`**，删除只发生在显式 `cleanup()`。
 
 三道防线
 --------
-1. `release_chroma()` + `gc.collect()` + `remove_tree()`：正常收尾，多数情况一次就干净；
+1. `gc.collect()` + `remove_tree()`：显式收尾，多次重试并处理只读文件；
 2. `sweep_stale()`：本轮第一次建目录前，清掉能确认所属进程已退出的遗留目录；
 3. `atexit`：进程退出时对本进程建过、但还没删干净的目录再试一次。
 
-Chroma 的 mmap 释放与 `rmtree` 之间存在竞态。正常清理未完成的目录仍可由进程退出时、
-或后续测试进程的清扫重试。旧格式目录缺少归属信息，自动清扫时保留。
+正常清理未完成的目录仍可由进程退出时、或后续测试进程的清扫重试。
+旧格式目录缺少归属信息，自动清扫时保留。
 """
 
 from __future__ import annotations
@@ -57,54 +54,6 @@ def _note(*parts) -> None:
     if _VERBOSE:
         print('[temp]', *parts, file=sys.stderr, flush=True)
 
-
-
-def _under(child: str, parent: str) -> bool:
-    """child 是否在 parent 之下（都按绝对路径规范化后比较）。"""
-    try:
-        return Path(child).resolve().is_relative_to(Path(parent).resolve())
-    except (OSError, ValueError):
-        return False
-
-
-def release_chroma(path: Path | str) -> int:
-    """把落在 path 之下的 Chroma system 全部 stop 掉，返回处理的 system 数。
-
-    只碰 `persist_directory` 在 path 之内的 system，不会影响其它测试或默认索引。
-    chromadb 的这两个属性是私有的，所以每一步都做存在性检查：API 变了就退化成 no-op，
-    由后面的 `remove_tree` 重试兜底，而不是直接抛异常。
-    """
-    try:
-        from chromadb.api.client import SharedSystemClient
-    except Exception:            # chromadb 未安装（部分纯逻辑测试不需要它）
-        return 0
-
-    systems = getattr(SharedSystemClient, '_identifier_to_system', None)
-    refcounts = getattr(SharedSystemClient, '_identifier_to_refcount', None)
-    if not isinstance(systems, dict):
-        return 0
-
-    target = str(path)
-    touched = 0
-    for identifier in list(systems):
-        system = systems.get(identifier)
-        settings = getattr(system, 'settings', None)
-        persist = str(getattr(settings, 'persist_directory', '') or '')
-        if not persist or not _under(persist, target):
-            continue
-        # refcount 通常是 2（client 自身 + admin client），close() 会各减一次；
-        # 这里不知道外面还持有几个 client，就把计数清到 system 真的被 pop 掉为止。
-        for _ in range(8):
-            if identifier not in systems:
-                break
-            SharedSystemClient._release_system(identifier)
-        systems.pop(identifier, None)
-        if isinstance(refcounts, dict):
-            refcounts.pop(identifier, None)
-        touched += 1
-        _note('released', identifier)
-    _note('release_chroma', Path(target).name, 'touched', touched)
-    return touched
 
 
 def _force_writable(func, target, _exc):
@@ -193,7 +142,6 @@ def sweep_stale(root: Path | str | None = None) -> int:
         owner = re.fullmatch(r'pid([1-9][0-9]{0,9})-.+', entry.name.removeprefix(prefix))
         if owner is None or not _owner_has_exited(int(owner[1])):
             continue
-        release_chroma(entry)
         remove_tree(entry, attempts=3)
         if not entry.exists():
             cleaned += 1
@@ -202,11 +150,10 @@ def sweep_stale(root: Path | str | None = None) -> int:
 
 
 def _cleanup_at_exit() -> None:
-    """进程收尾再试一次：这时大多数 Chroma/sqlite 句柄已经随解释器关闭释放。"""
+    """进程收尾再试一次：这时多数文件句柄已随解释器关闭释放。"""
     for path in list(_CREATED):
         if not path.exists():
             continue
-        release_chroma(path)
         gc.collect()
         remove_tree(path, attempts=2, delay=0.05)
 
@@ -215,7 +162,7 @@ atexit.register(_cleanup_at_exit)
 
 
 class TempNamespace:
-    """`TemporaryDirectory` 的替代品：同样有 `.name`，退出时先停 Chroma 再删。"""
+    """`TemporaryDirectory` 的替代品：同样有 `.name`，但仅显式清理目录。"""
 
     def __init__(self, prefix: str, root: Path | str | None = None) -> None:
         global _SWEPT
@@ -238,7 +185,6 @@ class TempNamespace:
         return self.name
 
     def cleanup(self) -> None:
-        release_chroma(self.path)
         gc.collect()
         remove_tree(self.path)
         if self.path.exists():

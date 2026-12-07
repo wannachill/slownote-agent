@@ -59,6 +59,11 @@ _QUERY_FILLERS = (
     "什么时候", "要用什么", "可以不可以", "能不能", "可以吗", "要不要", "还能再喂", "何时",
     "请问", "怎么办", "怎么", "如何", "什么", "宝宝", "以及", "今天", "吃", "当", "喝", "的", "上", "有", "吗", "呢",
 )
+_SHORT_GUIDE_TOPICS = frozenset({"辅食", "奶瓶"})
+
+
+def is_short_guide_topic(query: str) -> bool:
+    return unicodedata.normalize("NFKC", query).strip() in _SHORT_GUIDE_TOPICS
 
 
 def _query_anchor(question: str) -> str:

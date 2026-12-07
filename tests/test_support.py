@@ -1,8 +1,4 @@
-"""临时目录收尾工具自身的回归：删得掉、不误删、GC 不提前删。
-
-这三条都是踩过坑的：`TemporaryDirectory.__del__` 曾在测试中途删掉 Chroma 段；
-`sweep_stale` 的 `rag-` 前缀曾把固定的 `rag-lab/` 索引一起匹配掉。
-"""
+"""临时目录收尾工具自身的回归：删得掉、不误删、GC 不提前删。"""
 
 import gc
 import os
@@ -14,9 +10,9 @@ import unittest
 from pathlib import Path
 
 try:
-    from .support import KEEP_DIRS, release_chroma, remove_tree, sweep_stale, temp_namespace
+    from .support import KEEP_DIRS, remove_tree, sweep_stale, temp_namespace
 except ImportError:
-    from support import KEEP_DIRS, release_chroma, remove_tree, sweep_stale, temp_namespace
+    from support import KEEP_DIRS, remove_tree, sweep_stale, temp_namespace
 
 
 class TempNamespaceTests(unittest.TestCase):
@@ -139,26 +135,3 @@ sys.stdin.read(1)
         cleaned = sweep_stale(self.root)
         self.assertEqual(cleaned, 0)
         self.assertTrue(other.exists())
-
-
-class ReleaseChromaTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.root = Path(tempfile.mkdtemp(prefix='release-test-', dir=tempfile.gettempdir()))
-
-    def tearDown(self) -> None:
-        remove_tree(self.root, attempts=3)
-
-    def test_closes_a_client_nobody_else_closed(self):
-        """兜底场景：调用方忘了 close，也要能释放并删掉。"""
-        import chromadb
-        from chromadb.config import Settings
-
-        client = chromadb.PersistentClient(path=str(self.root / 'chroma'),
-                                           settings=Settings(anonymized_telemetry=False))
-        client.create_collection('probe')
-        self.assertEqual(release_chroma(self.root), 1)
-        remove_tree(self.root, attempts=3)
-        self.assertFalse(self.root.exists())
-
-    def test_no_system_means_zero(self):
-        self.assertEqual(release_chroma(self.root), 0)

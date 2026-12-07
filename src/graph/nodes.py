@@ -5,7 +5,7 @@ import sqlite3
 from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 
-from rag.rerank import is_short_guide_topic
+from rag.wiki import is_short_guide_topic
 from src.agents.health_advisor import REFUSAL
 from src.guardrails.policy import (
     OLD_DEFAULT, QUESTION, WEEKLY, build_preview, build_read_request, draft_label,
