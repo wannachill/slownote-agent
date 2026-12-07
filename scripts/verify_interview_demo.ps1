@@ -41,7 +41,7 @@ try:
     run = runtime / f'demo-{token}'
     run.mkdir(parents=True, exist_ok=False)
     work = run / 'workspace'
-    folders = ('app', 'context', 'harness', 'rag', 'src', 'tests', 'data/guides', 'data/mock')
+    folders = ('app', 'context', 'harness', 'rag', 'src', 'tests', 'scripts', 'data/guides', 'data/mock')
     for folder in folders:
         shutil.copytree(root / folder, work / folder, ignore=lambda _, names: [
             n for n in names if n.startswith('.') or n == '__pycache__' or n.endswith(('.pyc', '.pyo'))])
@@ -153,8 +153,8 @@ sys.addaudithook(block_network)
                 ('confirm', '确认', 'commit_record', 'ok', '写入审计', (1, 1, 0, 0)),
                 ('query', '今天喝了多少奶', 'query_records', 'ok', '共 1 次喂养，合计 120 mL', (1, 1, 0, 0)),
                 ('undo', '撤销', 'undo_last', 'ok', '已撤销本会话', (0, 1, 0, 1)),
-                ('grounded', '什么时候添加辅食', 'retrieve_guide', 'grounded', 'When to start introducing solid foods', (0, 1, 0, 1)),
-                ('no_evidence', '火星上有水吗', 'retrieve_guide', 'no_evidence', '没有足够依据', (0, 1, 0, 1)),
+                ('grounded', '什么时候添加辅食', 'read_guide_page', 'grounded', 'When to start introducing solid foods', (0, 1, 0, 1)),
+                ('no_evidence', '火星上有水吗', 'harness_turn', 'refused', '没有足够依据', (0, 1, 0, 1)),
             )
             for label, utterance, event, code, keyword, expected in cases:
                 stage = f'CLI {label}'
@@ -170,8 +170,12 @@ sys.addaudithook(block_network)
                 check(trace['usage']['requests'] == 0, 'Unexpected model request')
                 if label == 'grounded':
                     check(re.search(r'^agent > \[1\] NHS .*：\S', reply), 'Missing citation locator or excerpt')
+                    check(any(s['name'] == 'list_guide_pages' and s.get('code') == 'ok'
+                              for s in trace['spans']), 'Grounded answer must first list the Wiki directory')
                 elif label == 'no_evidence':
                     check('[1]' not in reply, 'Refusal unexpectedly includes a citation')
+                    check(any(s['name'] == 'list_guide_pages' for s in trace['spans']),
+                          'Refusal must follow the Wiki directory check')
                 span, = [s for s in trace['spans'] if s['name'] == event and s.get('code') == code]
                 counts = snapshot(expected)
                 if label == 'proposal':

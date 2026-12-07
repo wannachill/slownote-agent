@@ -1,4 +1,4 @@
-"""阶段 3 smoke：真实 stdio 协议、磁盘 checkpoint、画像与 Chroma；无网络。"""
+"""阶段 3 smoke：真实 stdio 协议、磁盘 checkpoint、画像与 Wiki；无网络。"""
 import io
 import unittest
 import wave
@@ -78,7 +78,7 @@ class StageThreeTests(unittest.TestCase):
             self.assertEqual(profiles.load(baby)["confirmed_defaults"]["amount_ml"], 112)
             agent.resume_confirmation(thread_id=session, decision={"action": "cancel", "draft_version": explicit["confirmation"]["draft_version"]})
 
-    def test_chroma_source_and_refusal(self):
+    def test_wiki_source_and_refusal(self):
         session = uuid4().hex
         with open_runtime(offline=True, namespace=self.ns) as (agent, _):
             result = agent.handle_turn(thread_id=session, turn=turn("什么时候添加辅食？"))
