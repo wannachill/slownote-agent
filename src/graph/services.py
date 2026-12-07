@@ -10,7 +10,7 @@ from src.tools.contracts import ReadRecordTools, WriteRecordTools
 
 
 if TYPE_CHECKING:
-    from rag.invoke import InvocationResult
+    from rag.wiki import WikiResult
 
 
 class FeedingTools(WriteRecordTools, Protocol):
@@ -26,4 +26,4 @@ class RuntimeServices:
     profiles: ProfileStore | None = None
     advisor: HealthAdvisor | None = None
     reflect: Callable[[str, str], dict] | None = None
-    guide_search: Callable[[str], "InvocationResult"] | None = None
+    guide_search: Callable[[str], "WikiResult"] | None = None

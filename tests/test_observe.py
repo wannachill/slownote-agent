@@ -29,7 +29,7 @@ def fat_registry(scale: int = 60) -> ToolRegistry:
     def stub(*args, **kwargs) -> ToolResult:
         return ToolResult(True, 'stub')
 
-    return build_default_registry(reader=reader, weekly_report=stub, invoker=None, advisor=MagicMock(),
+    return build_default_registry(reader=reader, weekly_report=stub, guide=None, advisor=MagicMock(),
                                   propose_fn=stub, commit_fn=stub, undo_fn=stub)
 
 
@@ -37,7 +37,7 @@ def small_registry() -> ToolRegistry:
     def stub(*args, **kwargs) -> ToolResult:
         return ToolResult(True, '共 3 次喂养，合计 360 mL（窗口 1 天）。', {'count': 3, 'total_ml': 360})
 
-    return build_default_registry(reader=stub, weekly_report=stub, invoker=None, advisor=MagicMock(),
+    return build_default_registry(reader=stub, weekly_report=stub, guide=None, advisor=MagicMock(),
                                   propose_fn=stub, commit_fn=stub, undo_fn=stub)
 
 
@@ -244,7 +244,7 @@ class AgentObservationTests(unittest.TestCase):
         self.assertGreater(len(result.text), OBSERVATION_TOKENS * 2)
 
     def test_requests_with_tool_schemas_are_sent_when_within_budget(self):
-        ceiling = 600
+        ceiling = 800
         llm = LoopLLM(calls=2)
         result = run_agent(registry=small_registry(), llm=llm, total=ceiling + 100, reserve=100)
         self.assertEqual((result.status, len(llm.messages)), ('done', 3))
@@ -255,7 +255,7 @@ class AgentObservationTests(unittest.TestCase):
 
     def test_stale_observations_are_masked_when_the_budget_runs_out(self):
         # 第四轮消息单独能放下，加上全量 schema 才需要遮蔽。
-        ceiling = 1300
+        ceiling = 1350
         llm = LoopLLM(calls=3)
         result = run_agent(registry=fat_registry(scale=30), llm=llm, total=ceiling + 100, reserve=100)
         self.assertEqual((result.status, len(llm.messages)), ('done', 4))
@@ -266,7 +266,7 @@ class AgentObservationTests(unittest.TestCase):
         self.assertLessEqual(max(llm.request_sizes()), ceiling)
 
     def test_over_budget_is_still_reported_when_masking_cannot_save_it(self):
-        ceiling = 1200
+        ceiling = 1300
         llm = LoopLLM(calls=3)
         with patch('harness.agent.mask_observations', wraps=mask_observations) as mask:
             result = run_agent(registry=fat_registry(scale=30), llm=llm, total=ceiling + 100, reserve=100)

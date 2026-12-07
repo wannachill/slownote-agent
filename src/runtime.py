@@ -13,6 +13,7 @@ from src.graph.services import RuntimeServices
 from src.memory.checkpoint import open_checkpointer
 from src.memory.profile import SQLiteProfileStore
 from src.models.deepseek import DeepSeekTurnModel, OfflineTurnModel
+from rag.wiki import WikiGuide, WikiResult
 from src.tools.mcp_client import LocalMcpReadTools, LocalMcpWriteTools
 from src.tools.sqlite_feeding import open_feeding_tools
 
@@ -38,15 +39,7 @@ def _build_model(stack: ExitStack, offline: bool, settings: dict):
 
 @contextmanager
 def open_runtime(*, offline: bool, namespace: str = "") -> Iterator[tuple[TextAgent, SQLiteProfileStore]]:
-    """所有入口共用同一套检索：指南分有据、无据、不可用三态，不可用不冒充无据。"""
-    from rag import KnowledgeInvoker
-    from rag.invoke import InvocationResult
-    from rag.rerank import DEFAULT_LEXICAL_THRESHOLD, get_reranker
-
-    try:
-        reranker = get_reranker(min_score=float(os.environ.get("SLOWNOTE_RAG_LEXICAL_THRESHOLD", DEFAULT_LEXICAL_THRESHOLD)))
-    except ValueError:
-        raise ValueError("SLOWNOTE_RAG_LEXICAL_THRESHOLD 必须为 [0, 1] 内的有限数值。") from None
+    """所有入口共用本地 Wiki；指南分有据、无据、不可用三态，不可用不冒充无据。"""
     if namespace and (not namespace.isascii() or not namespace.replace("-", "").replace("_", "").isalnum()):
         raise ValueError("invalid namespace")
     with ExitStack() as stack:
@@ -60,7 +53,6 @@ def open_runtime(*, offline: bool, namespace: str = "") -> Iterator[tuple[TextAg
         }
         if len(set(files.values())) != len(files) or (not offline and any(p.name.startswith("offline-") for p in files.values())):
             raise ValueError("记录、画像和 checkpoint 文件须分开，且不可复用离线库。")
-        chroma = validate_runtime_path((settings.get("SLOWNOTE_CHROMA_DIR") if not namespace else None) or f"{prefix}chroma")
         for path in files.values():
             path.parent.mkdir(parents=True, exist_ok=True)
         with open_feeding_tools(files["records"]):
@@ -70,16 +62,23 @@ def open_runtime(*, offline: bool, namespace: str = "") -> Iterator[tuple[TextAg
         read = LocalMcpReadTools(files["records"], ROOT)
         advisor = HealthAdvisor(select=decision)
 
-        def guide_search(question: str) -> InvocationResult:
-            # 每次指南轮检查索引版本；读记录、预览和确认不依赖 Chroma 可用。
+        wiki_guide: WikiGuide | None = None
+        wiki_init_failed = False
+
+        def guide_search(question: str) -> WikiResult:
+            nonlocal wiki_guide, wiki_init_failed
             try:
-                with KnowledgeInvoker(corpus_dir=project_path("data/guides"), chroma_dir=chroma,
-                                      reranker=reranker) as invoker:
-                    invoker.index()
-                    return invoker.invoke(question)
+                if wiki_guide is None and not wiki_init_failed:
+                    candidate = WikiGuide(project_path("data/guides"))
+                    candidate.load()
+                    wiki_guide = candidate
+                if wiki_guide is None:
+                    return WikiResult("unavailable")
+                return wiki_guide.search(question)
             except Exception:
+                wiki_init_failed = True
                 LOGGER.warning("runtime.guide_index_unavailable")
-                return InvocationResult("unavailable")
+                return WikiResult("unavailable")
 
         services = RuntimeServices(model=model, read=read, write=LocalMcpWriteTools(read), profiles=profiles,
                                    advisor=advisor, reflect=decision, guide_search=guide_search)

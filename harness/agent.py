@@ -14,6 +14,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from openai import OpenAI
+from rag.wiki import NO_EVIDENCE_TEXT, query_overlap
 
 from context import (KEEP_OBSERVATIONS, Budget, BudgetExceeded, CompressionStore, TurnLog, assemble,
                      clip_payload, mask_observations)
@@ -34,9 +35,10 @@ from .tools import MODEL_KINDS, ToolContext, ToolKind, ToolRegistry, ToolResult
 LOGGER = logging.getLogger(__name__)
 SHANGHAI = ZoneInfo('Asia/Shanghai')
 # 不在这里列举工具名：模型本轮看到的工具是路由给的子集（harness/tool_scope.py），
-# system 里写死四个名字会和窄视图自相矛盾——模型会去调它看不见的工具。
+# system 里写死工具名会和窄视图自相矛盾——模型会去调它看不见的工具。
 SYSTEM_PROMPT = ('你是本地育儿记录助手。查询记录、生成周报、提出草稿、检索育儿知识各有对应工具；'
-                 '育儿知识必须有本地指南依据，无依据不答。不要猜记录数值或单位。'
+                 '育儿知识必须先读本地指南目录，再读取相关页面或章节；目录无相关页，或页面内容不能直接回答问题时，明确说没有依据，不得外推。'
+                 '只引用已读取指南原文中的出处，不要猜记录数值或单位。'
                  '不能批准、写入或撤销，也不能替工具宣称成功。')
 
 # 反馈闭环：仅「模型参数可修正」的失败回灌给模型一次机会。
@@ -45,10 +47,11 @@ SYSTEM_PROMPT = ('你是本地育儿记录助手。查询记录、生成周报�
 MAX_RETRIES = 1
 MAX_TOOL_CALLS = 12
 RUN_DEADLINE_SECONDS = 60
-RETRYABLE_CODES = frozenset({'invalid_arguments', 'draft_mismatch'})
+RETRYABLE_CODES = frozenset({'invalid_arguments', 'draft_mismatch', 'invalid_page'})
 _RETRY_HINT = {
     'invalid_arguments': '工具参数未通过校验，请检查必填项、类型和枚举后重试。',
     'draft_mismatch': '草稿与原话核对不一致，请仅使用原话中的数量和单位重试。',
+    'invalid_page': '请先查看本地指南目录，再使用其中的 page_id 和章节标题读取。',
 }
 
 
@@ -145,9 +148,54 @@ class RuleClient:
     # 规则替身不会产生参数类失败；保留直接失败语义，不参与「模型看报错自我修正」。
     retry_on_tool_error = False
 
+    @staticmethod
+    def _last_tool_name(messages: list[dict[str, Any]]) -> str | None:
+        if not messages or messages[-1].get('role') != 'tool':
+            return None
+        tool_id = messages[-1].get('tool_call_id')
+        for message in reversed(messages[:-1]):
+            for call in message.get('tool_calls', ()):
+                if call.get('id') == tool_id:
+                    return call.get('function', {}).get('name')
+        return None
+
+    @staticmethod
+    def _guide_read(question: str, listing: str) -> Decision:
+        candidates = []
+        for line in listing.splitlines():
+            match = re.search(r'\[(?P<title>[^]]+)\]\((?P<path>[^)]+)\).*`(?P<page_id>[^`]+)`：(?P<summary>.+)', line)
+            if not match:
+                continue
+            description = f"{match['title']} {match['summary']}"
+            score = query_overlap(question, description)
+            candidates.append((score, match['page_id']))
+        if not candidates:
+            return Decision(NO_EVIDENCE_TEXT)
+        score, page_id = max(candidates, key=lambda candidate: candidate[0])
+        if score == 0:
+            return Decision(NO_EVIDENCE_TEXT)
+        section = None
+        if page_id == 'nhs-first-foods':
+            if any(word in question for word in ('准备', '坐稳', '吞咽', '信号')):
+                section = 'Signs your baby is ready for solid foods'
+            else:
+                section = 'When to start introducing solid foods'
+        elif page_id == 'nhs-bottle':
+            section = ('How to bottle feed your baby' if any(word in question for word in ('姿势', '喂养'))
+                       else 'Throw away unused milk')
+        arguments = {'page_id': page_id}
+        if section is not None:
+            arguments['section'] = section
+        return Decision(calls=(ToolCall('read_guide_page', arguments, 'rule-guide-read'),))
+
     def decide(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> Decision:
         if messages[-1]['role'] == 'tool':
-            return Decision(json.loads(messages[-1]['content'])['content'])
+            result = json.loads(messages[-1]['content'])
+            name = self._last_tool_name(messages)
+            if name == 'list_guide_pages':
+                question = next((message['content'] for message in reversed(messages) if message.get('role') == 'user'), '')
+                return self._guide_read(question, result.get('content', ''))
+            return Decision(result.get('content', ''))
         text = messages[-1]['content']
         if proposal := explicit_proposal(text, datetime.now(SHANGHAI)):
             name, args = 'propose_record', proposal
@@ -155,8 +203,9 @@ class RuleClient:
             name, args = 'weekly_report', {}
         elif read_window(text):
             name, args = 'query_records', {'query': text}
-        elif any(word in text for word in ('辅食', '奶瓶', '指南', '怎么', '能不能', '吗', '天气', '?', '？')):
-            name, args = 'retrieve_guide', {'question': text}
+        elif any(word in text for word in ('辅食', '奶瓶', '指南', '怎么', '能不能', '吗', '天气', '疫苗',
+                                          '发烧', '发热', '吃什么药', '要不要', '?', '？')):
+            name, args = 'list_guide_pages', {}
         else:
             return Decision('请明确记录类型、数量和单位，或提出一个清楚的问题。未写入。')
         if name not in {tool['function']['name'] for tool in tools}:
@@ -463,8 +512,8 @@ class AutonomousAgent:
                 event.code('route_abstain')
                 return None
             event.code('route_selected')
-            # 只有宿主构造的只读调用；仍通过原工具白名单、schema、RAG 阈值与顾问。
-            return Decision(calls=(ToolCall('retrieve_guide', {'question': question}, 'guide-fast-route'),))
+            # 首轮只浏览目录；后续仍由工具循环选择页面，证据必须来自读取的原文。
+            return Decision(calls=(ToolCall('list_guide_pages', {}, 'guide-fast-route'),))
 
     def _mask_stale_observations(self, messages: list[dict[str, Any]], *,
                                  tools: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
@@ -510,6 +559,7 @@ class AutonomousAgent:
         steps: list[AgentStep] = []
         context = ToolContext(baby_id, now, user_text, uuid4().hex)
         verified_read: str | None = None
+        guide_listed = False
         tool_calls = 0
         tool_budget = AgentResult('本轮工具调用次数已达上限，请缩小问题范围后重试。',
                                   steps, error='tool_budget', status='rejected')
@@ -555,6 +605,8 @@ class AutonomousAgent:
                         with span('harness_tool_scope_expand', 'harness') as expand:
                             expand.code('empty_decision')
                         continue
+                    if guide_listed:
+                        return AgentResult(NO_EVIDENCE_TEXT, steps, status='refused')
                     # 保留工具循环，但不展示无证据的模型话术（包括模型没调用指南工具的情况）。
                     if verified_read is not None:
                         return AgentResult(verified_read, steps)
@@ -606,11 +658,16 @@ class AutonomousAgent:
                         return self._stage(baby_id, context.turn_id, draft, steps)
                     if call.name == 'weekly_report':
                         return AgentResult(result.content, steps)  # 展示 Skill 的确定性统计，不让模型重算。
-                    if call.name == 'retrieve_guide':
+                    if call.name == 'list_guide_pages':
+                        if result.code == 'no_evidence':
+                            return AgentResult(NO_EVIDENCE_TEXT, steps, status='refused')
+                        guide_listed = True
+                    if call.name == 'read_guide_page':
                         # 不把空证据返给生成模型「自行补答」，也不让它改写引用。
                         return AgentResult(result.content, steps, status='refused' if result.code == 'no_evidence' else 'done',
                                            evidence=result.data.get('evidence', []))
-                    verified_read = result.content
+                    if call.name != 'list_guide_pages':
+                        verified_read = result.content
                     # 观测先进模型之前就封顶：工具能返回任意长度，不能让一次调用把窗口吃掉。
                     observation = clip_payload({'ok': result.ok, 'content': result.content, **result.data})
                     if observation.clipped:

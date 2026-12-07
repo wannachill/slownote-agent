@@ -1,7 +1,6 @@
 """验证 SQLite 副作用、可信确认、工具契约和指南证据边界。"""
 
 import json
-import os
 import sqlite3
 import unittest
 from contextlib import closing
@@ -20,7 +19,7 @@ except ImportError:              # `unittest discover -s tests` 时顶层就是 
 from harness import ToolResult, open_harness
 from harness.agent import AutonomousAgent, Decision, OpenAIClient, ToolCall
 from harness.tools import ToolContext, ToolRegistry, ToolSpec, object_schema
-from rag import InvocationResult
+from rag.wiki import load_pages
 from src.observability.ledger import capture
 from src.paths import validate_runtime_path
 
@@ -183,7 +182,10 @@ class HarnessTests(unittest.TestCase):
         batch = (
             ('刚喝了120毫升', ['propose_record']), ('取消', []), ('记一下刚喝了120毫升', ['propose_record']),
             ('确认', ['commit_record']), ('记录一下喝奶120', []), ('今天喝了多少奶', ['query_records']),
-            ('撤销', ['undo_last']), ('什么时候添加辅食', ['retrieve_guide']), ('火星上有水吗', ['retrieve_guide']),
+            ('撤销', ['undo_last']), ('什么时候添加辅食', ['list_guide_pages', 'read_guide_page']),
+            ('喝剩的奶还能再喂吗', ['list_guide_pages', 'read_guide_page']),
+            ('火星上有水吗', ['list_guide_pages']), ('今天天气怎么样', ['list_guide_pages']),
+            ('疫苗要不要打', ['list_guide_pages']), ('发烧了吃什么药', ['list_guide_pages']),
         )
         for text, expected in batch:
             with self.subTest(text=text):
@@ -194,9 +196,12 @@ class HarnessTests(unittest.TestCase):
                 elif text == '什么时候添加辅食':
                     self.assertIn('六个月', result.text)
                     self.assertTrue({'source_id', 'locator', 'excerpt'} <= result.evidence[0].keys())
-                elif text == '火星上有水吗':
-                    self.assertEqual(result.status, 'refused')
+                elif text in {'火星上有水吗', '今天天气怎么样', '疫苗要不要打', '发烧了吃什么药'}:
+                    self.assertEqual((result.status, result.error), ('refused', None))
                     self.assertFalse(result.evidence)
+                elif text == '喝剩的奶还能再喂吗':
+                    self.assertEqual(result.evidence[0]['source_id'], 'nhs-bottle')
+                    self.assertIn('倒掉', result.text)
                 elif text == '记录一下喝奶120':
                     self.assertIn('单位', result.text)
         self.assertEqual(tuple(map(len, self.snapshot(audit))), (0, 0, 1))
@@ -237,47 +242,54 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(self.snapshot(audit), before_undo)
 
     def test_guide_index_failure_is_logged_and_controlled(self):
-        with patch('harness.runtime.KnowledgeInvoker.index', side_effect=RuntimeError('secret input')) as index:
+        with patch('harness.runtime.WikiGuide.load', side_effect=RuntimeError('secret input')) as load:
             agent, _ = self.runtime()
-            index.assert_not_called()
+            load.assert_not_called()
             with self.assertLogs('harness.runtime', level='WARNING') as logs:
                 self.assertEqual(agent.run('什么时候添加辅食').error, 'guides_unavailable')
                 self.assertEqual(agent.run('什么时候添加辅食').error, 'guides_unavailable')
-            index.assert_called_once_with()
+            load.assert_called_once_with()
         self.assertEqual(logs.output, ['WARNING:harness.runtime:harness.guide_index_failed'])
 
-    def test_guide_invoker_is_initialized_once_and_closed_with_runtime(self):
-        with patch('harness.runtime.KnowledgeInvoker') as create_invoker:
-            guide = create_invoker.return_value
-            guide.invoke.return_value = InvocationResult('no_evidence')
+    def test_wiki_pages_are_loaded_once_and_out_of_domain_stays_refused(self):
+        with patch('rag.wiki.load_pages', wraps=load_pages) as load:
             with open_harness(namespace=self.ns, clock=lambda: self.now) as (agent, _):
-                create_invoker.assert_not_called()
                 for question in ('什么时候添加辅食', '火星上有水吗'):
-                    self.assertEqual(agent.run(question).status, 'refused')
-                create_invoker.assert_called_once()
-                guide.index.assert_called_once_with()
-                self.assertEqual(guide.invoke.call_count, 2)
-                guide.close.assert_not_called()
-            guide.close.assert_called_once_with()
+                    self.assertEqual(agent.run(question).status, 'refused' if '火星' in question else 'done')
+                self.assertEqual(load.call_count, 1, '一个 runtime 内 Wiki 页面只加载一次')
 
 
     def test_guide_results_are_terminal_and_use_original_question(self):
         llm = Mock()
-        llm.decide.return_value = Decision('不展示的自由文本', calls=(
-            ToolCall('retrieve_guide', {'question': '什么时候添加辅食'}, 'g'),
+        listing = Decision(calls=(ToolCall('list_guide_pages', {}, 'list'),))
+        read = Decision('不展示的自由文本', calls=(ToolCall(
+            'read_guide_page', {'page_id': 'nhs-first-foods', 'section': 'When to start introducing solid foods'}, 'read'),
         ))
+        llm.decide.side_effect = [listing, read, listing, read]
         agent, audit = self.runtime(llm=llm)
         refused = agent.run('辅食过敏了怎么办')
         self.assertEqual(refused.status, 'refused')
         self.assertEqual(refused.evidence, [])
         self.assertNotIn('自由文本', refused.text)
-        self.assertEqual(llm.decide.call_count, 1)
+        self.assertEqual(steps(refused), ['list_guide_pages', 'read_guide_page'])
+        self.assertEqual(llm.decide.call_count, 2)
         grounded = agent.run('什么时候添加辅食')
         evidence, = grounded.evidence
         self.assertIn('六个月', grounded.text)
         self.assertNotIn('奶瓶', grounded.text)
         self.assertTrue(all(evidence[k] for k in ('source_id', 'locator', 'chunk_id', 'excerpt')))
-        self.assertEqual(llm.decide.call_count, 2)
+        self.assertEqual(steps(grounded), ['list_guide_pages', 'read_guide_page'])
+        self.assertEqual(llm.decide.call_count, 4)
+        self.assertEqual(self.snapshot(audit), ([], [], []))
+
+    def test_page_read_without_same_turn_directory_listing_is_rejected(self):
+        llm = Mock()
+        llm.decide.return_value = Decision(calls=(ToolCall(
+            'read_guide_page', {'page_id': 'nhs-first-foods'}, 'read'),))
+        agent, audit = self.runtime(llm=llm)
+        result = agent.run('什么时候添加辅食', baby_id='b1')
+        self.assertEqual((result.status, result.error), ('rejected', 'invalid_page'))
+        self.assertEqual(steps(result), ['read_guide_page'])
         self.assertEqual(self.snapshot(audit), ([], [], []))
 
     def test_no_tool_or_unverified_read_followup_cannot_display_model_claim(self):
@@ -294,18 +306,6 @@ class HarnessTests(unittest.TestCase):
         read = agent.run('今天喝了多少奶')
         self.assertIn('0 次喂养', read.text)
         self.assertNotIn('无出处的结论', read.text)
-
-    def test_retrieval_failure_is_distinct_from_no_evidence(self):
-        agent, _ = self.runtime()
-        with patch('rag.invoke.hybrid_search', side_effect=RuntimeError('private payload 120')), \
-                self.assertLogs('rag.invoke', level='WARNING') as logs:
-            result = agent.run('什么时候添加辅食')
-        self.assertEqual(result.error, 'guides_unavailable')
-        self.assertEqual(result.evidence, [])
-        self.assertIn('暂不可用', result.text)
-        self.assertEqual(logs.output, ['WARNING:rag.invoke:rag.retrieval_unavailable stage=hybrid_search'])
-        self.assertEqual(agent.run('火星上有水吗').status, 'refused')
-
 
     def test_h03_accepts_only_the_bounded_record_sentence(self):
         agent, audit = self.runtime()
@@ -346,35 +346,6 @@ class HarnessTests(unittest.TestCase):
                 else:
                     self.assertEqual(result.code, 'invalid_arguments')
                     handler.assert_not_called()
-
-    def test_invalid_lexical_threshold_fails_before_initialization(self):
-        for value in ('', 'nan', '-0.1', '1.01', 'inf'):
-            with self.subTest(value=value), patch.dict(os.environ, {'SLOWNOTE_RAG_LEXICAL_THRESHOLD': value}), \
-                    patch('harness.runtime.AuditLog') as audit, patch('harness.runtime.KnowledgeInvoker') as index:
-                with self.assertRaisesRegex(ValueError, 'SLOWNOTE_RAG_LEXICAL_THRESHOLD'):
-                    with open_harness(offline=True, namespace=self.ns):
-                        self.fail('invalid configuration did not fail fast')
-                audit.assert_not_called()
-                index.assert_not_called()
-
-    def test_zero_lexical_threshold_does_not_admit_zero_evidence(self):
-        with patch.dict(os.environ, {'SLOWNOTE_RAG_LEXICAL_THRESHOLD': '0'}):
-            agent, _ = self.runtime()
-        self.assertEqual(agent.run('什么时候添加辅食').status, 'done')
-        self.assertEqual(agent.run('辅食').status, 'done', '受控短主题仍须有实际证据')
-        for text in ('火星上有水吗', '怎么办'):
-            with self.subTest(text=text):
-                result = agent.run(text)
-                self.assertEqual(result.status, 'refused')
-                self.assertEqual(steps(result), ['retrieve_guide'])
-                self.assertEqual(result.steps[0].tool_results, ('no_evidence',))
-                self.assertEqual(result.evidence, [])
-
-    def test_runtime_lexical_threshold_is_server_configured(self):
-        with patch.dict(os.environ, {'SLOWNOTE_RAG_LEXICAL_THRESHOLD': '1'}):
-            agent, _ = self.runtime()
-        self.assertEqual(agent.run('宝宝什么时候添加辅食').status, 'refused')
-        self.assertEqual(agent.run('什么时候添加辅食').status, 'done')
 
 
 class OpenAIClientTests(unittest.TestCase):
@@ -550,12 +521,14 @@ class ToolFeedbackLoopTests(unittest.TestCase):
 
     def test_non_retryable_failure_is_not_replayed(self):
         llm = self.retrying_llm([
-            Decision(calls=(ToolCall('retrieve_guide', {'question': '火星上有水吗'}, 'g'),)),
+            Decision(calls=(ToolCall('list_guide_pages', {}, 'g'),)),
+            Decision(calls=(ToolCall('read_guide_page', {'page_id': 'nhs-first-foods',
+                                                        'section': 'When to start introducing solid foods'}, 'r'),)),
         ])
         agent, audit = self.runtime(llm)
         result = agent.run('火星上有水吗', baby_id='b1')
         self.assertEqual((result.status, result.error), ('refused', None))
-        self.assertEqual(llm.decide.call_count, 1)  # no_evidence 是 ok=True 终态，不进入重试分支。
+        self.assertEqual(llm.decide.call_count, 2)  # no_evidence 是 ok=True 终态，不进入重试分支。
 
     def test_feedback_never_exposes_commit_or_undo_tools(self):
         llm = self.retrying_llm([

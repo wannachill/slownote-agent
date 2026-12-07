@@ -21,11 +21,11 @@ def schema_tokens(registry: ToolRegistry, *, only=None) -> int:
 
 
 def build_registry() -> ToolRegistry:
-    """用真实注册表量 schema：简化版 mock 会把 369 量成 294，结论就不可比了。"""
+    """用真实注册表量 schema，避免简化 stub 少算描述和参数结构。"""
     def stub(*args, **kwargs) -> ToolResult:
         return ToolResult(True, 'stub')
 
-    return build_default_registry(reader=stub, weekly_report=stub, invoker=None, advisor=MagicMock(),
+    return build_default_registry(reader=stub, weekly_report=stub, guide=None, advisor=MagicMock(),
                                   propose_fn=stub, commit_fn=stub, undo_fn=stub)
 
 
@@ -76,7 +76,9 @@ class ScopeRuleTests(unittest.TestCase):
 
     def test_report_and_guide_phrasing(self):
         self.assertEqual(scope_for('生成周报').names, ('weekly_report',))
-        self.assertEqual(scope_for('宝宝发烧怎么办').names, ('retrieve_guide',))
+        self.assertEqual(scope_for('宝宝发烧怎么办').names, ('list_guide_pages', 'read_guide_page'))
+        self.assertEqual(scope_for('辅食什么时候加').names, ('list_guide_pages', 'read_guide_page'))
+        self.assertEqual(scope_for('疫苗要不要打').names, ('list_guide_pages', 'read_guide_page'))
 
     def test_quantity_in_a_question_is_not_a_record_statement(self):
         # 「120ml 够吗」是在问，不是在陈述；给了 propose_record 只会诱导模型去记。
@@ -87,7 +89,7 @@ class ScopeRuleTests(unittest.TestCase):
 
     def test_two_intents_keep_two_tools(self):
         scope = scope_for('最近喂得怎么样，要不要加辅食')
-        self.assertEqual(scope.names, ('query_records', 'retrieve_guide'))
+        self.assertEqual(scope.names, ('query_records', 'list_guide_pages', 'read_guide_page'))
         self.assertEqual(scope.code, 'scope_multi')
         self.assertTrue(scope.narrowed)
 
@@ -107,7 +109,8 @@ class ScopeRuleTests(unittest.TestCase):
     def test_tool_order_is_stable(self):
         # 顺序固定，模型侧的前缀才可复用。
         self.assertEqual(scope_for('喂了120ml 和 多少 和 怎么办 和 周报').names, ALL_TOOLS)
-        self.assertEqual(scope_for('今天喝了多少奶，怎么办').names, ('query_records', 'retrieve_guide'))
+        self.assertEqual(scope_for('今天喝了多少奶，怎么办').names,
+                         ('query_records', 'list_guide_pages', 'read_guide_page'))
 
 
 class ScopeInAgentTests(unittest.TestCase):
@@ -130,7 +133,7 @@ class ScopeInAgentTests(unittest.TestCase):
         ])
         result = make_agent(llm).run('宝宝发烧怎么办')
         self.assertEqual(result.text, 'stub')
-        self.assertEqual(llm.seen[0], ('retrieve_guide',))
+        self.assertEqual(llm.seen[0], ('list_guide_pages', 'read_guide_page'))
         self.assertEqual(llm.seen[1], ALL_TOOLS)
 
     def test_open_scope_does_not_waste_an_extra_call(self):
@@ -160,18 +163,19 @@ class NarrowViewPayoffTests(unittest.TestCase):
         # 视图只能收窄，不能借名字放宽 kind 边界。
         self.assertEqual(registry.schemas(only=frozenset({'query_records'}), allowed=frozenset({'commit'})), [])
 
-    def test_1024_budget_gets_the_recent_turns_back(self):
+    def test_1152_budget_gets_the_recent_turns_back(self):
         registry = build_registry()
         system = estimate_text(SYSTEM_PROMPT)
         history = four_turns()
         history_tokens = estimate_messages(history)
 
         def level_for(fixed: int) -> tuple[str, int]:
-            plan = Budget(total=1024).plan(fixed=fixed, current=30, history=history_tokens)
+            plan = Budget(total=1152).plan(fixed=fixed, current=30, history=history_tokens)
             return plan.level, compress(history, plan).kept_turns
 
         open_level, open_kept = level_for(system + schema_tokens(registry))
-        narrow_level, narrow_kept = level_for(system + schema_tokens(registry, only=('retrieve_guide',)))
+        guide_tools = ('list_guide_pages', 'read_guide_page')
+        narrow_level, narrow_kept = level_for(system + schema_tokens(registry, only=guide_tools))
         self.assertEqual((open_level, open_kept), ('recent_only', 0))
         self.assertEqual((narrow_level, narrow_kept), ('full', HISTORY_TURNS))
 

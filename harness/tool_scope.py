@@ -2,9 +2,10 @@
 
 为什么值得做
 ------------
-4 个模型可见工具的 schema 合计 369 token，其中约 160 是 JSON 骨架税——每个工具都
+5 个模型可见工具的 schema 合计 435 token（旧 4 个工具为 369，增加 66），其中约 160
+是 JSON 骨架税——每个工具都
 要交一遍 `type / function / name / description / parameters` 这套结构。固定开销
-（system + schema）里 schema 占 79%，所以省 token 的第一杠杆不是压缩历史，是少给工具。
+（system + schema）里 schema 约占 75%，所以省 token 的第一杠杆不是压缩历史，是少给工具。
 
 为什么只收窄可见性，不收窄执行权
 --------------------------------
@@ -29,7 +30,7 @@ import re
 from dataclasses import dataclass
 
 # 与 ToolRegistry 注册顺序一致：模型看到的工具顺序稳定，前缀才好复用。
-ALL_TOOLS = ('query_records', 'retrieve_guide', 'weekly_report', 'propose_record')
+ALL_TOOLS = ('query_records', 'list_guide_pages', 'read_guide_page', 'weekly_report', 'propose_record')
 
 _WRITE_VERBS = ('记一下', '记录一下', '帮我记', '记下来', '添加一条', '录入', '登记', '存一下')
 # 数量 + 单位是「在陈述一件事」的强信号；带疑问语气时不算（「120ml 够吗」是在问）。
@@ -40,7 +41,7 @@ _READ = ('多少', '几次', '几天', '多久', '最近', '上周', '这周', '
          '回顾', '趋势', '情况', '汇总')
 _REPORT = ('周报', '一周', '七天', '这七天')
 _GUIDE = ('怎么', '为什么', '能不能', '可以吗', '正常吗', '要不要', '需要担心', '是不是',
-          '能吃', '可以吃', '怎么办', '好不好')
+          '能吃', '可以吃', '怎么办', '好不好', '辅食', '奶瓶', '指南', '天气', '疫苗', '发烧', '发热', '吃什么药')
 
 
 # trace 里的 code 只用固定类别名：观测层按白名单脱敏，未知值会被记成 unknown。
@@ -55,7 +56,8 @@ _CODES = {
     'propose_record': CODE_WRITE,
     'query_records': CODE_READ,
     'weekly_report': CODE_REPORT,
-    'retrieve_guide': CODE_GUIDE,
+    'list_guide_pages': CODE_GUIDE,
+    'read_guide_page': CODE_GUIDE,
 }
 
 
@@ -78,22 +80,28 @@ def scope_for(text: str) -> Scope:
         return Scope(ALL_TOOLS, CODE_OPEN)
 
     hits: set[str] = set()
+    intents: set[str] = set()
     stated = (any(word in text for word in _WRITE_VERBS)
               or (bool(_QUANTITY.search(text)) and not any(mark in text for mark in _QUESTION)))
     if stated:
+        intents.add('write')
         hits.add('propose_record')
     if any(word in text for word in _READ):
+        intents.add('read')
         hits.add('query_records')
     if any(word in text for word in _REPORT):
+        intents.add('report')
         hits.add('weekly_report')
     if any(word in text for word in _GUIDE):
-        hits.add('retrieve_guide')
+        intents.add('guide')
+        hits.update(('list_guide_pages', 'read_guide_page'))
 
     if not hits:
         return Scope(ALL_TOOLS, CODE_OPEN)
-    if len(hits) > 2:
+    if len(intents) > 2:
         # 三类以上同时命中，说明关键词分不干净，交给全量而不是赌一个子集。
         return Scope(ALL_TOOLS, CODE_OPEN)
 
     names = tuple(name for name in ALL_TOOLS if name in hits)
-    return Scope(names, _CODES[names[0]] if len(names) == 1 else CODE_MULTI)
+    code = CODE_MULTI if len(intents) > 1 else _CODES[names[0]]
+    return Scope(names, code)

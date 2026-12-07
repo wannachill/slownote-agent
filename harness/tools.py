@@ -8,7 +8,7 @@ from typing import Any, Callable, Literal
 
 from langsmith import tracing_context
 
-from rag import KnowledgeInvoker
+from rag.wiki import WikiGuide, section_evidence
 from src.agents.health_advisor import HealthAdvisor
 from src.graph.state import RecordDraft
 from src.observability.ledger import HARNESS_TOOLS, span, status_from_result
@@ -142,40 +142,57 @@ def draft_schema() -> dict[str, Any]:
 
 
 def build_default_registry(*, reader: Callable[..., ToolResult], weekly_report: Callable[..., ToolResult],
-                           invoker: KnowledgeInvoker | None = None, advisor: HealthAdvisor,
+                           guide: WikiGuide | None = None, advisor: HealthAdvisor,
                            propose_fn: Callable[..., ToolResult], commit_fn: Callable[..., ToolResult],
                            undo_fn: Callable[..., ToolResult],
-                           get_invoker: Callable[[], KnowledgeInvoker | None] | None = None) -> ToolRegistry:
+                           get_guide: Callable[[], WikiGuide | None] | None = None) -> ToolRegistry:
     reg = ToolRegistry()
     string, integer = {'type': 'string'}, {'type': 'integer'}
 
-    def retrieve_guide(ctx: ToolContext, question: str) -> ToolResult:
-        guide = get_invoker() if get_invoker is not None else invoker
-        if guide is None:
+    def list_guide_pages(ctx: ToolContext) -> ToolResult:
+        current_guide = get_guide() if get_guide is not None else guide
+        if current_guide is None:
             return ToolResult(False, '本地指南暂不可用。', code='guides_unavailable')
-        # 以本轮原话检索：模型不能把无依据的问题改写成一条已知问法。
-        outcome = guide.invoke(ctx.text)
-        if outcome.status == 'unavailable':
+        entries, index_missing = current_guide.list_entries(turn_id=ctx.turn_id)
+        if index_missing:
+            LOGGER.warning('harness.guide_index_missing')
+        if not entries:
+            return ToolResult(True, '本地指南目录为空。', code='no_evidence')
+        content = '\n'.join(
+            f"- [{entry.title}]({entry.path}) · `{entry.page_id}`：{entry.summary}（{entry.section_count} 节）"
+            for entry in entries
+        )
+        return ToolResult(True, content)
+
+    def read_guide_page(ctx: ToolContext, page_id: str, section: str | None = None) -> ToolResult:
+        current_guide = get_guide() if get_guide is not None else guide
+        if current_guide is None:
             return ToolResult(False, '本地指南暂不可用。', code='guides_unavailable')
-        # 顾问只拿候选证据；不注入主 Agent 工具、会话、画像或记录库。
-        evidence = outcome.evidence()
-        if evidence:
-            # 顾问使用 LangGraph；显式关闭它的远程 tracing，避免继承外部开关。
-            with span('guide_advisor', 'harness') as event, tracing_context(enabled=False):
-                advice = advisor.answer(ctx.text, evidence)
-                event.status(status_from_result(advice))
-            if advice['status'] == 'error':
-                return ToolResult(False, '指南顾问暂不可用。', code='guide_advisor_unavailable')
-            evidence = advice.get('evidence', [])
-        if not evidence:
+        selection = current_guide.read_page(page_id, section, turn_id=ctx.turn_id)
+        if selection is None:
+            return ToolResult(False, '没有这个页面。', code='invalid_page')
+        page, sections = selection
+        if not current_guide.supports(ctx.text, page, sections):
             return ToolResult(True, '本地指南没有足够依据回答这个问题。', code='no_evidence')
-        lines = [f"[{i}] {e['locator']}：{e['excerpt']}" for i, e in enumerate(evidence, 1)]
-        return ToolResult(True, '\n'.join(lines) + '\n\n以上为本地整理的指南摘要，不作个体化健康判断。',
-                          {'evidence': evidence}, code='grounded')
+        evidence = [section_evidence(page, item) for item in sections]
+        # 顾问只拿本次问题和已读取的 Wiki 原文；不注入主 Agent 工具、会话、画像或记录库。
+        with span('guide_advisor', 'harness') as event, tracing_context(enabled=False):
+            advice = advisor.answer(ctx.text, evidence)
+            event.status(status_from_result(advice))
+        if advice['status'] == 'error':
+            return ToolResult(False, '指南顾问暂不可用。', code='guide_advisor_unavailable')
+        selected = advice.get('evidence', [])
+        if advice['status'] != 'done' or not selected:
+            return ToolResult(True, '本地指南没有足够依据回答这个问题。', code='no_evidence')
+        lines = [f"[{i}] {item['locator']}：{item['excerpt']}" for i, item in enumerate(selected, 1)]
+        content = '\n\n'.join(lines + ['以上为本地整理的指南原文，不作个体化健康判断。'])
+        return ToolResult(True, content, {'evidence': selected}, code='grounded')
 
     for spec in (
         ToolSpec('query_records', '查询本地记录统计。', object_schema({'query': string, 'days': integer}, 'query'), reader),
-        ToolSpec('retrieve_guide', '按用户本轮原话检索本地指南与出处；question 传用户原话。', object_schema({'question': string}, 'question'), retrieve_guide),
+        ToolSpec('list_guide_pages', '列出本地育儿指南目录。', object_schema({}), list_guide_pages),
+        ToolSpec('read_guide_page', '从目录读取指定指南页面或章节，page_id 与 section 使用目录原值。',
+                 object_schema({'page_id': string, 'section': string}, 'page_id'), read_guide_page),
         ToolSpec('weekly_report', '生成最近七个已结束的北京时间自然日喂养周报。', object_schema({}), weekly_report),
         ToolSpec('propose_record', '提出草稿，不写库；数量、单位及文字必须来自原话。',
                  draft_schema(), propose_fn, 'proposal'),

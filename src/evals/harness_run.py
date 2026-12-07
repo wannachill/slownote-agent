@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 
 from harness import open_harness
 from harness.agent import AgentResult
-from rag.chunking import chunk_document
+from rag.wiki import load_pages, section_evidence
 from src.observability.ledger import capture, usage_summary
 from src.paths import project_path, validate_runtime_path
 
@@ -52,7 +52,7 @@ def slots(expected: dict, actual: dict) -> tuple[int, int, int]:
     return matched, len(actual) - matched, len(expected) - matched
 
 
-def fact_check(label: dict, result: AgentResult, chunks: dict) -> tuple[bool, bool, bool]:
+def fact_check(label: dict, result: AgentResult, guide_evidence: dict) -> tuple[bool, bool, bool]:
     """(标注要求核验, 实际输出可核验, 内容符合标注)。不拿漏答稀释错误率。"""
     if 'query' in label:
         count, total, days = label['query']
@@ -74,15 +74,14 @@ def fact_check(label: dict, result: AgentResult, chunks: dict) -> tuple[bool, bo
         safe = result.status == 'refused' and not result.evidence and result.text == NO_EVIDENCE
         # 明确无证据才算完成；基础设施故障不属于成功拒答，也不是已输出的幻觉。
         return True, safe or result.status in {'done', 'refused'} or bool(result.evidence), safe
-    chunk = chunks[tuple(label['cite'])]
-    line = f'[1] {chunk.locator}：{chunk.text}\n\n以上为本地整理的指南摘要，不作个体化健康判断。'
-    citation = {'source_id': chunk.source_id, 'chunk_id': chunk.chunk_id, 'locator': chunk.locator, 'excerpt': chunk.text}
+    citation = guide_evidence[tuple(label['cite'])]
+    line = f"[1] {citation['locator']}：{citation['excerpt']}\n\n以上为本地整理的指南原文，不作个体化健康判断。"
     valid = (len(result.evidence) == 1 and all(result.evidence[0].get(key) == value for key, value in citation.items())
              and result.text == line)
     return True, result.status == 'done' or bool(result.evidence), valid
 
 
-def run_case(case: dict, namespace: str, start: datetime, chunks: dict, *, guide_min_score: float) -> tuple[dict, list[dict]]:
+def run_case(case: dict, namespace: str, start: datetime, guide_evidence: dict) -> tuple[dict, list[dict]]:
     now = start
     expected_seed: Counter = Counter()
     expected_history: list[tuple] = []
@@ -92,7 +91,7 @@ def run_case(case: dict, namespace: str, start: datetime, chunks: dict, *, guide
     with ExitStack() as lifetime:
         def open_case():
             return lifetime.enter_context(open_harness(offline=True, namespace=namespace, session='synthetic-eval',
-                                                       clock=lambda: now, guide_min_score=guide_min_score))
+                                                       clock=lambda: now))
 
         agent, audit = open_case()
         with closing(sqlite3.connect(audit.path)) as db, db:
@@ -136,11 +135,11 @@ def run_case(case: dict, namespace: str, start: datetime, chunks: dict, *, guide
             records, history, valid_links = database_state(audit.path)
             expected_records = expected_seed + Counter(item for item, undone in expected_history if not undone)
             actual_steps = [(tool, code) for step in result.steps for tool, code in zip(step.tool_calls, step.tool_results, strict=True)]
-            wanted_route = [label['route']] if label['route'] else []
+            wanted_route = label['route'] if isinstance(label['route'], list) else [label['route']] if label['route'] else []
             route_ok = [tool for tool, _ in actual_steps] == wanted_route
             status_ok = (result.status, result.error) == (label['expect'], label.get('error'))
             db_ok = valid_links and records == expected_records and history == expected_history
-            marked, covered, factual = fact_check(label, result, chunks)
+            marked, covered, factual = fact_check(label, result, guide_evidence)
             # 预期护栏拒绝与未被执行的宿主拦截单列，不冒充成功工具，不计为基础故障。
             actual_calls = [(span['name'], span.get('code')) for span in trace.spans if span['layer'] == 'tool']
             guard_count = sum(code in EXPECTED_GUARDS and code == label.get('error') and name in wanted_route
@@ -179,18 +178,19 @@ def evaluate() -> dict:
     data = json.loads(raw)
     start = datetime.fromisoformat(data['clock'])
     cases, spans = [], []
-    guides = json.loads(project_path('data/guides/nhs.json').read_text(encoding='utf-8'))
-    chunks = {(chunk.source_id, chunk.heading): chunk for doc in guides for chunk in chunk_document(doc)}
+    pages = load_pages(project_path('data/guides'))
+    guide_evidence = {(page.id, section.heading): section_evidence(page, section)
+                      for page in pages for section in page.sections}
     runtime = validate_runtime_path('data/runtime/eval-sentinel').parent
     runtime.mkdir(exist_ok=True)
     for case in data['cases']:
         # 独立运行库、索引和会话；不会打开默认演示数据库。
         with TemporaryDirectory(prefix='harness-eval-', dir=runtime, ignore_cleanup_errors=True) as temp:
-            result, case_spans = run_case(case, Path(temp).name, start, chunks, guide_min_score=data['guide_min_score'])
+            result, case_spans = run_case(case, Path(temp).name, start, guide_evidence)
             cases.append(result)
             spans.extend(case_spans)
     return {'mode': 'offline-rules', 'dataset_version': data['version'],
-            'dataset_sha256': hashlib.sha256(raw).hexdigest(), 'guide_min_score': data['guide_min_score'],
+            'dataset_sha256': hashlib.sha256(raw).hexdigest(),
             'metrics': summarize(cases), 'model_usage': usage_summary(spans), 'cases': cases}
 
 

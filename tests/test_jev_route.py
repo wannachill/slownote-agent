@@ -19,7 +19,7 @@ except ImportError:
 
 from app.agent_cli import main
 from harness import open_harness
-from harness.agent import Decision, RuleClient
+from harness.agent import Decision, RuleClient, ToolCall
 from harness.fast_route import JEV_ENDPOINT, JevGuideRouter, RouteHint
 from src.observability.ledger import capture
 from src.paths import validate_runtime_path
@@ -87,7 +87,7 @@ class JevHarnessTests(unittest.TestCase):
 
     def agent(self, router, llm):
         return self.enterContext(open_harness(namespace=self.name, llm_client=llm, guide_router=router,
-                                              session='test-session', guide_min_score=.68))
+                                              session='test-session'))
 
     def counts(self, audit):
         with closing(sqlite3.connect(audit.path.as_uri() + '?mode=ro', uri=True)) as db:
@@ -98,17 +98,20 @@ class JevHarnessTests(unittest.TestCase):
         mocked_http = Mock(return_value=httpx.Response(200, json=choice()))
         http = self.enterContext(httpx.Client(transport=httpx.MockTransport(mocked_http)))
         llm = Mock()
+        llm.decide.return_value = Decision(calls=(ToolCall(
+            'read_guide_page', {'page_id': 'nhs-first-foods',
+                                'section': 'When to start introducing solid foods'}, 'read'),))
         agent, audit = self.agent(JevGuideRouter(http, KEY), llm)
         with capture() as trace:
             result = agent.run(QUESTION, baby_id='test-baby')
-        self.assertEqual(tool_names(result), ['retrieve_guide'])
+        self.assertEqual(tool_names(result), ['list_guide_pages', 'read_guide_page'])
         self.assertEqual(result.evidence[0]['source_id'], 'nhs-first-foods')
         self.assertTrue({'chunk_id', 'locator', 'excerpt'} <= result.evidence[0].keys())
-        refusal = agent.run('火星上有水吗？')  # Jev 即使错误地返回 guide，也不能绕过 RAG。
-        self.assertEqual(tool_names(refusal), ['retrieve_guide'])
+        refusal = agent.run('火星上有水吗？')  # Jev 即使错误地返回 guide，也不能绕过页面依据校验。
+        self.assertEqual(tool_names(refusal), ['list_guide_pages', 'read_guide_page'])
         self.assertEqual((refusal.status, refusal.evidence), ('refused', []))
         self.assertEqual(mocked_http.call_count, 2)
-        llm.decide.assert_not_called()
+        self.assertEqual(llm.decide.call_count, 2, '每轮目录读取后只允许一次页面选择')
         self.assertEqual(self.counts(audit), (0, 0, 0, 0))
         exported = json.dumps(trace.export(), ensure_ascii=False)
         self.assertIn('route_selected', exported)
@@ -140,7 +143,7 @@ class JevHarnessTests(unittest.TestCase):
                     self.assertEqual(logs.output, ['WARNING:harness.agent:harness.guide_fast_route_unavailable'])
                 else:
                     result = agent.run(QUESTION)
-                llm.decide.assert_called_once()
+                self.assertEqual(llm.decide.call_count, 2, '窄工具视图空决策后应扩容再问一次')
                 self.assertEqual((result.status, tool_names(result)), ('refused', []))
                 exported = json.dumps(trace.export(), ensure_ascii=False)
                 self.assertIn(code, exported)
@@ -188,27 +191,39 @@ class JevHarnessTests(unittest.TestCase):
                 return tuple(db.execute('SELECT * FROM ' + table + ' ORDER BY 1').fetchall() for table in (
                     'feeding_records', 'other_records', 'harness_audit', 'harness_pending', 'baby_defaults'))
 
+        def model_transport(request):
+            payload = json.loads(request.content)
+            if 'tools' in payload:
+                return httpx.Response(200, json={'id': 'mock-tool', 'object': 'chat.completion', 'created': 1,
+                    'model': 'mock-deepseek', 'choices': [{'index': 0, 'finish_reason': 'tool_calls',
+                    'message': {'role': 'assistant', 'content': None, 'tool_calls': [{
+                        'id': 'read-guide', 'type': 'function', 'function': {
+                            'name': 'read_guide_page', 'arguments': json.dumps({
+                                'page_id': 'nhs-first-foods',
+                                'section': 'When to start introducing solid foods'})}}]}}]})
+            return citations(request)
+
         jev_client = httpx.Client(transport=httpx.MockTransport(jev))
-        deepseek = OpenAI(api_key='mock-deepseek-key', http_client=httpx.Client(transport=httpx.MockTransport(citations)))
+        deepseek = OpenAI(api_key='mock-deepseek-key', http_client=httpx.Client(transport=httpx.MockTransport(model_transport)))
         with (patch.dict(os.environ, {'TYPESAFE_API_KEY': KEY}),
               patch('dotenv.dotenv_values', return_value={'DEEPSEEK_API_KEY': 'mock-deepseek-key'}),
               patch('harness.runtime.OpenAI', return_value=deepseek),
               patch('harness.runtime.httpx.Client', return_value=jev_client) as factory):
-            with open_harness(offline=False, namespace=self.name, jev_synthetic=True, guide_min_score=.68,
+            with open_harness(offline=False, namespace=self.name, jev_synthetic=True,
                               session='test-session') as (agent, audit):
                 agent.save_confirmed_profile(baby_id='synthetic-baby', amount_ml=120, expected_version=None)
                 before = snapshot(audit)
                 with capture() as trace:
                     grounded = agent.run('　什么时候添加辅食？　', baby_id='synthetic-baby')
                     refused = agent.run('火星上有水吗？', baby_id='synthetic-baby')
-                self.assertEqual(tool_names(grounded), ['retrieve_guide'])
-                self.assertEqual((grounded.status, grounded.steps[0].tool_results), ('done', ('grounded',)))
+                self.assertEqual(tool_names(grounded), ['list_guide_pages', 'read_guide_page'])
+                self.assertEqual((grounded.status, grounded.steps[-1].tool_results), ('done', ('grounded',)))
                 evidence, = grounded.evidence
                 self.assertEqual(evidence['source_id'], 'nhs-first-foods')
                 self.assertIn('When to start introducing solid foods', evidence['locator'])
                 self.assertIn(evidence['excerpt'], grounded.text)
-                self.assertEqual(tool_names(refused), ['retrieve_guide'])
-                self.assertEqual((refused.status, refused.steps[0].tool_results, refused.evidence),
+                self.assertEqual(tool_names(refused), ['list_guide_pages', 'read_guide_page'])
+                self.assertEqual((refused.status, refused.steps[-1].tool_results, refused.evidence),
                                  ('refused', ('no_evidence',), []))
                 self.assertEqual(before, snapshot(audit))
             factory.assert_called_once_with(timeout=2.0, trust_env=False, follow_redirects=False)
@@ -231,13 +246,13 @@ class JevHarnessTests(unittest.TestCase):
             with self.subTest(text=text):
                 llm.reset_mock()
                 agent.run(text)
-                llm.decide.assert_called_once()
+                self.assertEqual(llm.decide.call_count, 2, '窄视图空决策后应扩容回退到原模型路径')
         router.classify.assert_not_called()
 
     def test_explicit_synthetic_flag_is_required_and_conflicts_with_offline(self):
         with patch.dict(os.environ, {'TYPESAFE_API_KEY': KEY}), patch('harness.runtime.httpx.Client') as http:
-            with open_harness(namespace=self.name, guide_min_score=.68) as (agent, _), capture() as trace:
-                self.assertEqual(tool_names(agent.run(QUESTION)), ['retrieve_guide'])
+            with open_harness(namespace=self.name) as (agent, _), capture() as trace:
+                self.assertEqual(tool_names(agent.run(QUESTION)), ['list_guide_pages', 'read_guide_page'])
             self.assertNotIn('harness_guide_fast_route', json.dumps(trace.export()))
             http.assert_not_called()
             with self.assertRaisesRegex(ValueError, '离线模式'):

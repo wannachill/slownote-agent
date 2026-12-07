@@ -2,7 +2,6 @@
 
 import json
 import logging
-import math
 import os
 import re
 from contextlib import ExitStack, contextmanager
@@ -14,10 +13,8 @@ from uuid import uuid4
 import httpx
 from openai import OpenAI
 
-from rag import KnowledgeInvoker
+from rag.wiki import WikiGuide
 from src.agents.health_advisor import HealthAdvisor
-from rag.rerank import DEFAULT_LEXICAL_THRESHOLD, get_reranker
-from rag.store import ChromaInitLockTimeout, is_chroma_sharing_error
 from src.guardrails.policy import read_window, validate_draft
 from src.memory.profile import ProfileConflict, SQLiteProfileStore
 from src.paths import ROOT, project_path, validate_runtime_path
@@ -42,7 +39,7 @@ class HarnessConfigError(ValueError):
 
 @contextmanager
 def open_harness(*, offline: bool = True, namespace: str = '', llm_client: LLMClient | None = None,
-                 session: str | None = None, guide_min_score: float | None = None,
+                 session: str | None = None,
                  jev_synthetic: bool = False, guide_router: GuideRouter | None = None,
                  context_budget: Budget | None = None,
                  read_session_factory: Callable[[Path, Path], PersistentStdioSession] | None = None,
@@ -58,14 +55,6 @@ def open_harness(*, offline: bool = True, namespace: str = '', llm_client: LLMCl
         raise HarnessConfigError('invalid runtime namespace')
     if session is not None and not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}', session):
         raise HarnessConfigError('invalid local session name')
-    # 配置错误必须在初始化模型、SQLite、索引前报出，不能混成检索故障。
-    raw_threshold = os.environ.get('SLOWNOTE_RAG_LEXICAL_THRESHOLD', DEFAULT_LEXICAL_THRESHOLD)
-    try:
-        threshold = float(raw_threshold if guide_min_score is None else guide_min_score)
-    except (TypeError, ValueError):
-        raise HarnessConfigError('SLOWNOTE_RAG_LEXICAL_THRESHOLD must be a finite number in [0, 1]') from None
-    if not math.isfinite(threshold) or not 0 <= threshold <= 1:
-        raise HarnessConfigError('SLOWNOTE_RAG_LEXICAL_THRESHOLD must be a finite number in [0, 1]')
     prefix = f'data/runtime/{namespace}/' if namespace else 'data/runtime/'
     mode = 'offline' if offline else 'online'
     records = validate_runtime_path(f'{prefix}harness-{mode}-records.sqlite3', suffix='.sqlite3')
@@ -74,7 +63,6 @@ def open_harness(*, offline: bool = True, namespace: str = '', llm_client: LLMCl
     # 对话轮次再单独一个库：它和摘要库的语义正相反——删了摘要只是回到整段重算，
     # 删了对话就是这段会话真没了。放同一个文件，用户没法判断删哪个安全。
     dialog_db = validate_runtime_path(f'{prefix}harness-{mode}-dialog.sqlite3', suffix='.sqlite3')
-    chroma = validate_runtime_path(f'{prefix}chroma-harness-{mode}')
     with ExitStack() as stack:
         if jev_synthetic:
             transport = stack.enter_context(httpx.Client(timeout=2.0, trust_env=False, follow_redirects=False))
@@ -124,29 +112,22 @@ def open_harness(*, offline: bool = True, namespace: str = '', llm_client: LLMCl
             # 注入者拥有会话生命周期，页面重跑时不能随单轮 runtime 关闭。
             read_session = read_session_factory(records, ROOT)
         read = LocalMcpReadTools(records, ROOT, transport=read_session)
-        guide_invoker: KnowledgeInvoker | None = None
+        wiki_guide: WikiGuide | None = None
         guide_init_failed = False
 
-        def get_guide_invoker() -> KnowledgeInvoker | None:
-            nonlocal guide_invoker, guide_init_failed
-            if guide_invoker is not None or guide_init_failed:
-                return guide_invoker
-            candidate = None
+        def get_wiki_guide() -> WikiGuide | None:
+            nonlocal wiki_guide, guide_init_failed
+            if wiki_guide is not None or guide_init_failed:
+                return wiki_guide
             try:
-                candidate = KnowledgeInvoker(corpus_dir=project_path('data/guides'), chroma_dir=chroma,
-                                             reranker=get_reranker(min_score=threshold))
-                candidate.index()
-            except Exception as error:
-                if candidate is not None:
-                    candidate.close()
+                candidate = WikiGuide(project_path('data/guides'))
+                candidate.load()
+            except Exception:
                 LOGGER.warning('harness.guide_index_failed')
-                # 锁可能在下轮提问前释放。其余初始化故障仍在本次 runtime 内记住。
-                guide_init_failed = not (isinstance(error, ChromaInitLockTimeout)
-                                         or is_chroma_sharing_error(error))
+                guide_init_failed = True
                 return None
-            stack.callback(candidate.close)
-            guide_invoker = candidate
-            return guide_invoker
+            wiki_guide = candidate
+            return wiki_guide
 
         def reader(ctx: ToolContext, query: str, days: int = 1) -> ToolResult:
             if not 1 <= days <= 7:
@@ -204,7 +185,7 @@ def open_harness(*, offline: bool = True, namespace: str = '', llm_client: LLMCl
 
         registry = build_default_registry(reader=reader, weekly_report=weekly_report,
                                           advisor=advisor, propose_fn=propose, commit_fn=commit, undo_fn=undo,
-                                          get_invoker=get_guide_invoker)
+                                          get_guide=get_wiki_guide)
         yield AutonomousAgent(llm=llm, registry=registry, clock=clock, checkpoint=checkpoint, profiles=profiles,
                               guide_router=guide_router, context_budget=context_budget,
                               context_store=context_store, session_id=session_id, turns=turns,

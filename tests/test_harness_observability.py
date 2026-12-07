@@ -12,6 +12,7 @@ from openai import OpenAI
 
 from harness.agent import AgentResult, AutonomousAgent, Decision, OpenAIClient, RuleClient, SHANGHAI, ToolCall
 from harness.tools import ToolContext, ToolRegistry, ToolResult, ToolSpec, build_default_registry, object_schema
+from rag.wiki import GuidePage, GuideSection, IndexEntry
 from src.evals.harness_run import fact_check, summarize
 from src.observability.ledger import PriceRates, capture, usage_summary
 
@@ -98,14 +99,19 @@ class TraceTests(unittest.TestCase):
             self.assertIs(get_tracing_context()['enabled'], False)
             return {'status': 'refused'}
 
-        advisor, invoker = Mock(), Mock()
+        advisor, guide = Mock(), Mock()
         advisor.answer.side_effect = answer
-        invoker.invoke.return_value.status = 'ready'
-        invoker.invoke.return_value.evidence.return_value = [{'excerpt': PRIVATE}]
-        registry = build_default_registry(reader=Mock(), weekly_report=Mock(), invoker=invoker, advisor=advisor,
+        page = GuidePage('synthetic', '合成指南', PRIVATE, 'NHS', 'https://example.invalid',
+                         (GuideSection('合成章节', PRIVATE, 0),))
+        guide.list_entries.return_value = ([IndexEntry(page.title, 'synthetic.md', page.id, page.summary, 1)], False)
+        guide.read_page.return_value = (page, page.sections)
+        guide.supports.return_value = True
+        registry = build_default_registry(reader=Mock(), weekly_report=Mock(), guide=guide, advisor=advisor,
                                           propose_fn=Mock(), commit_fn=Mock(), undo_fn=Mock())
         with tracing_context(enabled=True), capture() as trace:
-            result = registry.call('retrieve_guide', {'question': PRIVATE}, context=ToolContext(PRIVATE, NOW, PRIVATE))
+            context = ToolContext(PRIVATE, NOW, PRIVATE, 'turn-1')
+            registry.call('list_guide_pages', {}, context=context)
+            result = registry.call('read_guide_page', {'page_id': 'synthetic'}, context=context)
             self.assertIs(get_tracing_context()['enabled'], True)
         self.assertEqual(result.code, 'no_evidence')
         self.assertEqual(next(s for s in trace.spans if s['name'] == 'guide_advisor')['status'], 'refused')

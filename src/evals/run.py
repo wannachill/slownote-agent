@@ -1,4 +1,4 @@
-"""合成标注集：跑真实主图、MCP/SQLite、Chroma；评估时不借生产或演示库。"""
+"""合成标注集：跑真实主图、MCP/SQLite 与本地指南 Wiki；不借生产或演示库。"""
 
 import argparse
 import hashlib

@@ -20,6 +20,7 @@ except ImportError:
 
 from harness import open_harness
 from harness.agent import SHANGHAI, Decision, ToolCall
+from rag.wiki import GuidePage, GuideSection, IndexEntry
 from src.agents.health_advisor import SYSTEM_PROMPT
 from src.memory.profile import ProfileConflict
 from src.observability.ledger import capture
@@ -148,19 +149,29 @@ class CapabilityTests(unittest.TestCase):
             self.assertEqual(len(audit.list_entries()), 16)
 
     def _guide_fixture(self):
-        # 模拟门槛之后的证据，不为覆盖顾问分支而调大生产 top_n。
+        # 用三节合成 Wiki 页覆盖顾问筛选，不调大生产页面或调用数量。
         candidates = [
             {'source_id': f'guide-{i}', 'chunk_id': f'chunk-{i}', 'title': '合成指南',
              'locator': f'第{i}节', 'excerpt': f'合成证据{i}'}
             for i in range(1, 4)
         ]
-        invoke = self.enterContext(patch('harness.runtime.KnowledgeInvoker')).return_value.invoke
-        invoke.return_value = Mock(status='grounded', evidence=Mock(return_value=candidates))
-        route = Decision(calls=(ToolCall('retrieve_guide', {'question': '无效改写'}, 'g'),))
-        return candidates, invoke, route
+        sections = tuple(GuideSection(f'第{i}节', f'原文证据{i}', i - 1) for i in range(1, 4))
+        page = GuidePage('synthetic-guide', '合成指南', '合成摘要', 'NHS', 'https://example.invalid', sections)
+        guide = Mock()
+        guide.load.return_value = [page]
+        guide.list_entries.return_value = ([IndexEntry(page.title, 'synthetic-guide.md', page.id,
+                                                       page.summary, len(sections))], False)
+        guide.read_page.return_value = (page, sections)
+        guide.supports.return_value = True
+        self.enterContext(patch('harness.runtime.WikiGuide', return_value=guide))
+        self.enterContext(patch('harness.tools.section_evidence',
+                                side_effect=lambda _page, section: candidates[section.index]))
+        route_list = Decision(calls=(ToolCall('list_guide_pages', {}, 'list'),))
+        route_read = Decision(calls=(ToolCall('read_guide_page', {'page_id': page.id}, 'read'),))
+        return candidates, guide, route_list, route_read
 
     def test_advisor_mock_uses_separate_prompt_no_tools_and_only_grounded_citations(self):
-        candidates, invoke, route = self._guide_fixture()
+        candidates, guide, route_list, route_read = self._guide_fixture()
         llm = Mock()
         question = '什么时候添加辅食'
         unknown_id = '不可信的模型引用'
@@ -168,7 +179,7 @@ class CapabilityTests(unittest.TestCase):
 
         def decide(messages, tools):
             if tools:
-                return route
+                return route_read if messages[-1]['role'] == 'tool' else route_list
             self.assertEqual(messages[0]['content'], SYSTEM_PROMPT, '顾问必须使用专用提示词')
             content = json.loads(messages[1]['content'])
             self.assertEqual(content, {'question': question, 'sources': candidates}, '顾问只接收原问题和候选')
@@ -179,20 +190,20 @@ class CapabilityTests(unittest.TestCase):
         with self.runtime(offline=False, llm_client=llm) as (agent, audit):
             result = agent.run(question, baby_id='private-baby-id')
             self.assertEqual((result.status, result.evidence), ('done', candidates[:1]), '合法选择只能返回原候选子集')
-            self.assertEqual(llm.decide.call_count, 2, '应先路由再筛选一次')
+            self.assertEqual(llm.decide.call_count, 3, '目录、读页和顾问筛选各调用一次')
             self.assertEqual(llm.decide.call_args.args[1], [], '顾问不能获得任何工具')
             selected_ids.append(unknown_id)
             result = agent.run(question)
             self.assertEqual((result.status, result.evidence), ('refused', []), '越界 ID 仍应拒答')
             self.assertNotIn(unknown_id, result.text, '不展示模型虚构的引用')
-            self.assertEqual(llm.decide.call_count, 4, '第二次应仍实际执行筛选')
-            invoke.return_value = Mock(status='no_evidence', evidence=Mock(return_value=[]))
+            self.assertEqual(llm.decide.call_count, 6, '第二次仍应实际执行目录、读页和筛选')
+            guide.supports.return_value = False
             self.assertEqual(agent.run('火星上有水吗').status, 'refused', '无候选仍拒答')
-            self.assertEqual(llm.decide.call_count, 5, '无候选时不调用顾问')
+            self.assertEqual(llm.decide.call_count, 8, '无依据时不调用顾问筛选')
             self.assertEqual(audit.list_entries(), [], '指南查询不能写审计')
 
     def test_advisor_selector_failure_returns_original_grounded_candidates(self):
-        candidates, _, route = self._guide_fixture()
+        candidates, _, route_list, route_read = self._guide_fixture()
         llm = Mock()
         question = '什么时候添加辅食'
         with self.runtime(offline=False, llm_client=llm) as (agent, _):
@@ -204,12 +215,12 @@ class CapabilityTests(unittest.TestCase):
             ):
                 with self.subTest(label=label), capture() as trace:
                     llm.decide.reset_mock(side_effect=True)
-                    llm.decide.side_effect = [route, response]
+                    llm.decide.side_effect = [route_list, route_read, response]
                     result = agent.run(question, baby_id='private-baby-id')
-                    self.assertEqual(llm.decide.call_count, 2, '故障场景必须实际执行一次顾问筛选')
+                    self.assertEqual(llm.decide.call_count, 3, '故障场景必须经过目录、读页和一次顾问筛选')
                     self.assertEqual(result.evidence, candidates, '回退必须完整保留原候选及顺序')
                     self.assertEqual((result.status, result.error), ('done', None), '筛选故障不等于指南不可用')
-                    tool = next(s for s in trace.spans if s['name'] == 'retrieve_guide')
+                    tool = next(s for s in trace.spans if s['name'] == 'read_guide_page')
                     self.assertEqual(tool['code'], 'grounded', '工具结果仍应有据')
                     fallback = [s['name'] for s in trace.spans if s.get('code') == 'advisor_fallback']
                     self.assertEqual(fallback, ['advisor_selection'], '只记一条固定的回退标记')
@@ -219,29 +230,30 @@ class CapabilityTests(unittest.TestCase):
                     self.assertNotIn('private', result.text, '不展示模型原文或异常')
 
     def test_advisor_valid_empty_selection_is_no_evidence(self):
-        _, _, route = self._guide_fixture()
+        _, _, route_list, route_read = self._guide_fixture()
         llm = Mock()
-        llm.decide.side_effect = [route, Decision('{"source_ids": []}')]
+        llm.decide.side_effect = [route_list, route_read, Decision('{"source_ids": []}')]
         with self.runtime(offline=False, llm_client=llm) as (agent, _), capture() as trace:
             result = agent.run('什么时候添加辅食')
-        self.assertEqual(llm.decide.call_count, 2, '空选择须来自实际顾问调用')
+        self.assertEqual(llm.decide.call_count, 3, '空选择须来自实际顾问调用')
         self.assertEqual((result.status, result.evidence), ('refused', []), '合法空列表仍应拒答')
-        tool = next(s for s in trace.spans if s['name'] == 'retrieve_guide')
+        tool = next(s for s in trace.spans if s['name'] == 'read_guide_page')
         self.assertEqual(tool['code'], 'no_evidence', '不能把空选择改报为不可用或回退')
         self.assertNotIn('advisor_fallback', json.dumps(trace.export()), '合法空选择不是回退')
 
     def test_advisor_skips_model_when_only_one_or_two_candidates(self):
-        candidates, invoke, route = self._guide_fixture()
+        candidates, guide, route_list, route_read = self._guide_fixture()
         llm = Mock()
-        llm.decide.return_value = route
         with self.runtime(offline=False, llm_client=llm) as (agent, _):
             for count in (1, 2):
                 with self.subTest(count=count):
                     llm.decide.reset_mock()
-                    invoke.return_value.evidence.return_value = candidates[:count]
+                    guide.read_page.return_value = (guide.load.return_value[0],
+                                                    guide.load.return_value[0].sections[:count])
+                    llm.decide.side_effect = [route_list, route_read]
                     result = agent.run('什么时候添加辅食')
                     self.assertEqual((result.status, result.evidence), ('done', candidates[:count]), '少量候选应原样透传')
-                    self.assertEqual(llm.decide.call_count, 1, '只调用主路由，不调用顾问模型')
+                    self.assertEqual(llm.decide.call_count, 2, '只调用目录和读页路由，不调用顾问模型')
 
     def test_ephemeral_session_has_no_turn_log(self):
         with self.runtime() as (agent, _):

@@ -10,11 +10,11 @@ from uuid import uuid4
 
 from langgraph.errors import GraphInterrupt
 
-HARNESS_TOOLS = frozenset({'query_records', 'retrieve_guide', 'weekly_report', 'propose_record', 'commit_record', 'undo_last'})
+HARNESS_TOOLS = frozenset({'query_records', 'list_guide_pages', 'read_guide_page', 'weekly_report', 'propose_record', 'commit_record', 'undo_last'})
 CODES = frozenset({
     'done', 'needs_confirmation', 'needs_clarification', 'refused', 'rejected', 'cancelled',
     'ok', 'not_allowed', 'invalid_arguments', 'tool_failed', 'invalid_window', 'draft_rejected', 'draft_mismatch',
-    'not_approved', 'checkpoint_conflict', 'profile_conflict', 'no_undo', 'grounded', 'no_evidence',
+    'not_approved', 'checkpoint_conflict', 'profile_conflict', 'no_undo', 'grounded', 'no_evidence', 'invalid_page',
     'guides_unavailable', 'guide_advisor_unavailable', 'draft_pending', 'profile_unavailable', 'no_profile_default',
     'invalid_profile', 'invalid_confirmation', 'repreview_required', 'no_pending', 'checkpoint_failed',
     'model_failed', 'ungrounded_response', 'tool_limit', 'max_turns', 'unknown', 'context_over_budget',

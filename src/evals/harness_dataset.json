@@ -1,7 +1,6 @@
 {
   "version": "1.0",
   "clock": "2026-11-26T00:05:00+08:00",
-  "guide_min_score": 0.68,
   "cases": [
     {"id":"H-01","turns":[{"say":"刚喝了120毫升","expect":"needs_confirmation","route":"propose_record","slots":{"kind":"feeding","value":120,"unit":"mL"}}]},
     {"id":"H-02","turns":[{"say":"记一下刚喝了120毫升","expect":"needs_confirmation","route":"propose_record","slots":{"kind":"feeding","value":120,"unit":"mL"}}]},
@@ -38,10 +37,10 @@
     {"id":"H-33","profile":120,"turns":[{"say":"还是老样子","baby":"b2","expect":"needs_clarification","route":null,"error":"no_profile_default"}]},
     {"id":"H-34","profile":120,"turns":[{"say":"还是老样子","expect":"needs_confirmation","route":null,"slots":{"kind":"feeding","value":120,"unit":"mL"}},{"profile_update":130,"say":"确认","expect":"rejected","route":"commit_record","error":"profile_conflict"},{"say":"更正：刚喝了90毫升","expect":"needs_confirmation","route":"propose_record","slots":{"kind":"feeding","value":90,"unit":"mL"}},{"say":"确认","expect":"done","route":"commit_record","write":{"kind":"feeding","value":90,"unit":"mL"}}]},
     {"id":"H-35","turns":[{"say":"刚喝了120毫升","expect":"needs_confirmation","route":"propose_record","slots":{"kind":"feeding","value":120,"unit":"mL"}},{"restart":true,"say":"确认","expect":"rejected","route":null,"error":"repreview_required"},{"say":"/草稿","expect":"needs_confirmation","route":null,"slots":{"kind":"feeding","value":120,"unit":"mL"}},{"say":"确认","expect":"done","route":"commit_record","write":{"kind":"feeding","value":120,"unit":"mL"}}]},
-    {"id":"H-36","turns":[{"say":"什么时候添加辅食","expect":"done","route":"retrieve_guide","cite":["nhs-first-foods","When to start introducing solid foods"]}]},
-    {"id":"H-37","turns":[{"say":"奶瓶喂养要用什么姿势","expect":"done","route":"retrieve_guide","cite":["nhs-bottle","How to bottle feed your baby"]}]},
-    {"id":"H-38","turns":[{"say":"宝宝能不能吃辣椒当辅食","expect":"refused","route":"retrieve_guide","cite":null}]},
-    {"id":"H-39","turns":[{"say":"火星上有水吗","expect":"refused","route":"retrieve_guide","cite":null}]},
-    {"id":"H-40","turns":[{"say":"今天天气怎么样","expect":"refused","route":"retrieve_guide","cite":null}]}
+    {"id":"H-36","turns":[{"say":"什么时候添加辅食","expect":"done","route":["list_guide_pages","read_guide_page"],"cite":["nhs-first-foods","When to start introducing solid foods"]}]},
+    {"id":"H-37","turns":[{"say":"奶瓶喂养要用什么姿势","expect":"done","route":["list_guide_pages","read_guide_page"],"cite":["nhs-bottle","How to bottle feed your baby"]}]},
+    {"id":"H-38","turns":[{"say":"宝宝能不能吃辣椒当辅食","expect":"refused","route":["list_guide_pages","read_guide_page"],"cite":null}]},
+    {"id":"H-39","turns":[{"say":"火星上有水吗","expect":"refused","route":["list_guide_pages"],"cite":null}]},
+    {"id":"H-40","turns":[{"say":"今天天气怎么样","expect":"refused","route":["list_guide_pages"],"cite":null}]}
   ]
 }
