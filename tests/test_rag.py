@@ -85,6 +85,26 @@ class RagTests(unittest.TestCase):
     def invoker(self, **options) -> KnowledgeInvoker:
         return self.enterContext(KnowledgeInvoker(corpus_dir=self.corpus, chroma_dir=self.chroma_dir, **options))
 
+    def test_legacy_rag_ignores_compiled_wiki_assets_but_keeps_unindexed_markdown(self) -> None:
+        corpus_dir = Path(self._tmpdir.name) / "wiki-corpus"
+        wiki_dir = corpus_dir / "wiki"
+        wiki_dir.mkdir(parents=True)
+        (wiki_dir / "index.md").write_text(
+            "# Guide index\n- [Managed page](managed.md) · `managed-page`：managed summary（1 节）\n",
+            encoding="utf-8",
+        )
+        (wiki_dir / "log.md").write_text("## [2026-12-07] build | pages=1 sections=1 sha=abc12345\n",
+                                         encoding="utf-8")
+        (wiki_dir / "managed.md").write_text("# Managed page\n## Managed section\nManaged page content.\n",
+                                             encoding="utf-8")
+        (wiki_dir / "notes.md").write_text("# Ordinary note\n## Note section\nOrdinary note content.\n",
+                                            encoding="utf-8")
+
+        invoker = KnowledgeInvoker(corpus_dir=corpus_dir, chroma_dir=Path(self._tmpdir.name) / "wiki-chroma",
+                                   backend=self.backend)
+        self.assertEqual([chunk.source_id for chunk in invoker.chunks], ["wiki:notes"],
+                         "旧 RAG 不应导入 Wiki 管理文件或索引收录页，但需保留普通 Markdown")
+
     def test_chunking_caps_long_sentences_and_keeps_overlap_metadata_and_ids(self) -> None:
         text = "先切这一句。" * 5 + "宝宝六个月开始添加辅食" * 45 + "。最后一句也需要被完整保留。"
         args = dict(source_id="s1", title="指南", heading="辅食", keywords=("什么时候加辅食",), max_chars=50)

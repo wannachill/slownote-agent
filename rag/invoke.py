@@ -12,6 +12,7 @@ from .rerank import Reranker, get_reranker, rerank
 from .retrieval import hybrid_search
 from .store import RAGStore
 from .types import Chunk, RetrievalHit
+from .wiki import parse_index
 
 LOGGER = logging.getLogger(__name__)
 InvocationStatus = Literal["grounded", "no_evidence", "unavailable"]
@@ -107,7 +108,13 @@ class KnowledgeInvoker:
                 raise ValueError("guide corpus directory missing")
             chunks = [c for doc in load_json_dir(self.corpus_dir) for c in chunk_document(doc)]
             wiki_dir = self.corpus_dir / "wiki"
+            index_path = wiki_dir / "index.md"
+            managed_pages = ({entry.path for entry in parse_index(index_path.read_text(encoding="utf-8"))}
+                             if index_path.is_file() else set())
             for path in sorted(wiki_dir.rglob("*.md")):
+                relative_path = path.relative_to(wiki_dir).as_posix()
+                if relative_path in {"index.md", "log.md"} or relative_path in managed_pages:
+                    continue
                 sid = f"wiki:{path.relative_to(wiki_dir).with_suffix('').as_posix()}"
                 for doc in load_markdown(path, source_id=sid):
                     chunks.extend(chunk_document(doc, kind="wiki"))
