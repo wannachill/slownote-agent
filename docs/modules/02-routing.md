@@ -2,6 +2,8 @@
 
 > **状态：两件事分开——Jev 快路由仍是默认关闭的实验；工具子集路由已进主循环** ｜ 代码：`harness/fast_route.py`、`harness/tool_scope.py` ｜ 验证：`tests/test_jev_route.py`、`tests/test_tool_scope.py` 19 项
 
+> Wiki 迁移后实测：5 个模型可见 schema 共 435 token（旧 369，增加 66）；单工具 57–153 token，指南两步工具合计约 147 token。下方 1024 预算与历史收益示例保留迁移前口径，当前 1152 预算回归见 `tests/test_tool_scope.py`。
+
 ## 0. 速览（面试先看这一屏）
 
 **技术路线**
@@ -9,8 +11,8 @@
 ```text
 本轮原话
   → ① 关键词规则打分：记录动词 / 查询词 / 周报词 / 指导词 四类
-  → ② 命中 1 类 → 只注入该工具；命中 2 类 → 给两个
-        命中 0 类或 ≥3 类（分不干净）→ 全量 4 个（scope_open）
+  → ② 命中 1 类 → 注入对应工具组；命中 2 类 → 给两组（指南组为两个工具）
+        命中 0 类或 ≥3 类（分不干净）→ 全量 5 个（scope_open）
   → ③ 首轮窄视图；模型空决策则扩一次全量（harness_tool_scope_expand）
   → ④ 第二轮起回到全量工具列表，并每轮重新实测预算
 
@@ -57,16 +59,16 @@
 
 `harness/tool_scope.py`：把本轮原话映射成模型可见的工具子集。**目标是省 token，不是做意图识别。**
 
-动机是实测出来的：4 个模型可见工具的 schema 合计 369 token，其中约 160 是 JSON 骨架税（每个工具都要交一遍 `type/function/name/description/parameters`）。固定开销里 schema 占 79%，所以「省 token」的第一杠杆是少给工具，而不是压历史。
+历史动机：旧 4 个模型可见工具的 schema 合计 369 token，其中约 160 是 JSON 骨架税（每个工具都要交一遍 `type/function/name/description/parameters`）。固定开销里 schema 占 79%，所以「省 token」的第一杠杆是少给工具，而不是压历史。
 
 | 规则 | 命中工具 | trace code |
 |---|---|---|
 | 记录动词（记一下/记下来/录入）或「数字+单位」且无疑问语气 | `propose_record` | `scope_write` |
 | 查询词（多少/几次/最近/统计/查记录/汇总） | `query_records` | `scope_read` |
 | 周报词（周报/一周/七天） | `weekly_report` | `scope_report` |
-| 指导词（怎么/为什么/能不能/正常吗/要吃吗） | `retrieve_guide` | `scope_guide` |
-| 命中两类 | 两个都给 | `scope_multi` |
-| 命中零类，或三类以上（分不干净） | 全部 4 个 | `scope_open` |
+| 指导词（怎么/为什么/能不能/正常吗/要吃吗） | `list_guide_pages` + `read_guide_page` | `scope_guide` |
+| 命中两类 | 两组都给 | `scope_multi` |
+| 命中零类，或三类以上（分不干净） | 全部 5 个 | `scope_open` |
 
 三条设计约束：
 
@@ -74,7 +76,7 @@
 2. **首轮窄、后续轮全量。** 后续轮的意图常被第一轮结果改写（查完才决定要不要记），第二轮起回到全量工具列表，并每轮用 `Budget.enforce()` 实测一次再发请求。
 3. **首轮空决策扩一次。** 模型在窄视图下可能因为看不见要用的工具而说不出话，这时扩到全量再问一次（trace 记 `harness_tool_scope_expand`），把漏召回从「功能失败」降级成「多一次调用」。
 
-实测（`tests/test_tool_scope.py`）：单工具 schema 67–153 token，全量 369；1024 总预算下，4 轮历史的保留情况从「全量：0 轮（recent_only）」变成「单工具：4 轮（full）」。
+历史实测（迁移前）：单工具 schema 67–153 token，全量 369；1024 总预算下，4 轮历史的保留情况从「全量：0 轮（recent_only）」变成「单工具：4 轮（full）」。
 
 **能力边界**：这是关键词规则，不是意图识别。同义改写、否定、指代会漏——「又来一瓶」不含数量单位，判不成记录意图，只能落到全量兜底。所以它的定位是 token 优化手段，不能当路由能力讲。
 

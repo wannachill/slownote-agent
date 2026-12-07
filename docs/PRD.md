@@ -1,6 +1,6 @@
 # 育儿语音 Agent — 产品需求文档（PRD）
 
-> 版本：1.3｜更新日期：2026-11-30｜状态：阶段 1–4 为旧 Graph 基线；阶段 5 Harness + 统一 RAG 已做离线验收，DeepSeek live 未验证
+> 版本：1.4｜更新日期：2026-12-07｜状态：阶段 1–4 为旧 Graph 基线；阶段 5 Harness + 本地 Wiki 离线 40/40；旧 Graph 离线 40/40（SN-35 受限修复后重跑），DeepSeek live 未验证
 > 目标读者：项目 Owner（AI 产品经理面试候选人）、面试官；同时保留为早期执行 agent 的上下文档案
 > **本文档保留历史设计与决策，当前入口见 §0.1；验证结果分别见 [旧 Graph](eval-results.md) 和 [自主 harness](harness-eval-results.md)。**
 
@@ -22,11 +22,11 @@
 
 | 入口 | 当前实现与验证边界 |
 | --- | --- |
-| `python -m app.cli --offline` | 旧 Graph 文字入口，确定性工作流与确认写入；指南使用统一 `rag.KnowledgeInvoker`（与其余入口同一套检索）；由 `src.evals.run` 评估。 |
-| `python -m streamlit run app/streamlit_app.py` | 走 harness 主循环的记录、确认、画像及录音校对，指南检索使用 `rag.KnowledgeInvoker` 并区分三态。离线 AppTest 覆盖页面链路；不计入两套 40 条，真实麦克风未验证。 |
-| `python -m app.agent_cli --offline` | 当前自主 CLI，harness 工具循环 + `rag.KnowledgeInvoker`；指南分为有证据、无证据和不可用。MCP 仅做读调用；宿主审批后走本地 SQLite 事务并保留可撤销审计。使用独立的 `src.evals.harness_run`。 |
+| `python -m app.cli --offline` | 旧 Graph 文字入口，确定性工作流与确认写入；指南使用本地 Wiki（`rag.wiki` 加载页面）；由 `src.evals.run` 评估。 |
+| `python -m streamlit run app/streamlit_app.py` | 走 harness 主循环的记录、确认、画像及录音校对，指南使用同一套 Wiki 两步导航并区分有据、无据和不可用。离线 AppTest 覆盖页面链路；不计入两套 40 条，真实麦克风未验证。 |
+| `python -m app.agent_cli --offline` | 当前自主 CLI，harness 工具循环 + `list_guide_pages` / `read_guide_page`；指南分为有证据、无证据和不可用。MCP 仅做读调用；宿主审批后走本地 SQLite 事务并保留可撤销审计。使用独立的 `src.evals.harness_run`。 |
 
-阶段 5 离线使用确定性的 RuleClient，不是 LLM；HTTP mock 只验证兼容协议。真实 DeepSeek live、真实计费与可选 BGE-M3 / Cross-Encoder 权重未验证。检索只保留一套：旧 `src.rag` 已删除，四个入口共用 `rag.KnowledgeInvoker`，证据契约以 `citation`（文档 ID-章节序号）为准。Streamlit 已整体切到 harness：页面与自主 CLI 共用同一套 checkpoint、记录库和摘要库，页面另有对话库用于刷新接续，旧 Graph 的库保留为对照、不再由页面读写。以下需求和架构章节保留阶段 1–4 的历史设计，其中尚未实现的条目不代表当前能力。Harness 六层覆盖与未实现边界见 [覆盖对照](harness-coverage.md)。
+阶段 5 离线使用确定性的 RuleClient，不是 LLM；HTTP mock 只验证兼容协议。真实 DeepSeek live、真实计费与真实 ASR 未验证。指南只保留本地 Wiki 路径，旧向量 RAG 已退役，BGE-M3 / Cross-Encoder 不再是当前可选后端，历史真实权重效果未验证，证据契约以 `citation`（文档 ID-章节序号）为准。Streamlit 已整体切到 harness：页面与自主 CLI 共用同一套 checkpoint、记录库和摘要库，页面另有对话库用于刷新接续，旧 Graph 的库保留为对照、不再由页面读写。以下需求和架构章节保留阶段 1–4 的历史设计，其中尚未实现的条目不代表当前能力。Harness 六层覆盖与未实现边界见 [覆盖对照](harness-coverage.md)。
 
 Jev 是仅供自主 CLI 使用的可选实验模块，默认关闭，与 `--offline` 互斥；只允许发送预置合成问句白名单中的固定文本，只能建议进入检索。Mock 验证不代表真实调用、准确率、成本或提速。P50/P95 为本机单次运行的示例观测，不是 SLO。
 
@@ -254,7 +254,7 @@ SlowNote 是业务原型和数据字段来源，**仅参考其字段设计**（�
 | **2. 最小闭环** | DeepSeek 接入 + 意图识别 + Function calling + 一个写记录工具 + 一个查询工具 + 确认回显，文字跑通 | 一句话能写、一句话能查 |
 | **3. 补齐技术点** | MCP / Skill / Sub-agent / RAG / 两层记忆 / 反思自检 + Streamlit 界面 | 完整可演示产品 |
 | **4. 评估与包装** | 40 条 eval set + 评估脚本 + 成本延迟账本 + 面试讲解稿 + 失败案例复盘 | 旧 Graph 离线评估与讲解基线 |
-| **5. Harness + 统一 RAG** | 独立自主 CLI、版本确认与事务审计、命名会话 checkpoint、引用与拒答、独立评估 | 本地离线验证；真实 DeepSeek live 未验证；检索已收敛为单套 `rag/`，四个入口共用，旧 Graph 40 条在统一检索下重跑通过；Jev 可选实验默认关闭 |
+| **5. Harness + 本地 Wiki** | 独立自主 CLI、版本确认与事务审计、命名会话 checkpoint、引用与拒答、独立评估 | 本地离线验证；真实 DeepSeek live 未验证；指南已切换为 Wiki，harness 与旧 Graph 各自 40/40（独立分母；SN-35 误拒答受限修复后重跑）；三个业务入口共用页面与证据契约，控制台仅做只读浏览和一致性检查；Jev 可选实验默认关闭 |
 
 ---
 

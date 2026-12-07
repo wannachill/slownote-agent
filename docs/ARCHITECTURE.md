@@ -9,7 +9,7 @@
 按"能力层"分层，不按技术名词分层。判断一个目录算不算模块，只有一条标准：**它能不能单独跑出一个可验证的数**。
 
 - `harness/` 能：独立 CLI + 6 项反馈闭环测试 + 40 条 harness 评估。
-- `rag/` 能：四页签控制台 + 检索指标 + 三态断言。
+- `rag/` 能：本地 Wiki 加载、目录导航与出处构造；控制台有目录浏览、读页预览、一致性检查。
 - 只被 import 而没有独立验证路径的，叫包，不叫模块。
 
 ## 2. 分层
@@ -19,7 +19,7 @@
              │
 决策层      Agent Loop ─ 意图与路由 ─ 上下文工程
              │
-行动层      工具与 MCP ─ 记忆分层 ─ 检索与溯源
+行动层      工具与 MCP ─ 记忆分层 ─ 本地 Wiki 导航与溯源
              │
 保障层      安全边界 ─ 可观测 ─ 评测与门禁
              │
@@ -43,19 +43,19 @@
   → 审计事务写入 + 生成可撤销条目
 ```
 
-模型全程**看不到** `commit_record` 的参数入口之外的写能力：`proposal` / `commit` / `undo` 三类工具不暴露给模型自由调用，由宿主裁决。
+模型可调用 `propose_record` 产生草稿；**看不到** `commit_record` / `undo_last` 的 schema，也不能执行这两类工具，确认与撤销由宿主裁决。
 
 ### 问答（薄路径）
 
 ```
 用户问题
-  → Agent Loop 调 retrieve_guide（传原话）
-  → 检索：切片 → BM25+向量 → RRF → 精排 → 绝对阈值
-  → 三态结果：grounded / no_evidence / unavailable
+  → Agent Loop 先调 list_guide_pages，再调 read_guide_page
+  → 按本地目录选页，并检查页面原文是否支持问题
+  → grounded / no_evidence / unavailable
   → grounded 才带 citation + locator + excerpt 返回
 ```
 
-读路径薄：不写库、不审稿、不生成。检索失败按 `unavailable` 处理，绝不降级成"没有依据"。
+读路径薄：不写库、不审稿、不生成知识页。Wiki 不再使用向量召回或 `0.68` 分数门槛；目录与页面不支持时拒答，Wiki 文件不可用时按 `unavailable` 处理，绝不混成"没有依据"。
 
 ## 4. 当前状态（诚实版）
 
@@ -64,9 +64,9 @@
 | 决策 | 01 Agent Loop | 已实现 | `harness/agent.py` | 预算熔断已接（`context_over_budget`）；无 planner、任务图 |
 | 决策 | 02 意图与路由 | 部分 | `harness/fast_route.py` | Jev 未接真实模型、非完整意图识别 |
 | 决策 | 03 上下文工程 | 已实现（CLI 与 Streamlit） | `context/` | 六层齐全并接进主循环，含按会话落盘；两个入口共用同一套预算与摘要库，页面历史另存一个对话库以便刷新接续；工具观测进上下文前按结构截断、超预算时遮蔽旧观测 |
-| 行动 | 04 工具与 MCP | 已实现 | `harness/tools.py`、`src/tools/mcp_server.py` | 工具仅 6 个 |
+| 行动 | 04 工具与 MCP | 已实现 | `harness/tools.py`、`src/tools/mcp_server.py` | 注册 7 个工具，模型可见 5 个；写工具由宿主控制 |
 | 行动 | 05 记忆分层 | 部分 | `harness/memory.py` | 有 checkpoint，无长期召回与遗忘 |
-| 行动 | 06 检索与溯源 | 已实现 | `rag/` | 语料仅 4 切片，无增量索引 |
+| 行动 | 06 本地 Wiki 导航 | 已实现（演示语料） | `rag/wiki.py`、`data/guides/wiki/` | 2 页 4 节；提示约束拒答弱于已校准分数门槛 |
 | 保障 | 07 安全边界 | 部分 | `src/guardrails/policy.py` | 无 prompt injection 防护 |
 | 保障 | 08 可观测 | 部分 | `src/observability/ledger.py` | 自建账本，未对齐 OTel GenAI |
 | 保障 | 09 评测与门禁 | 部分 | `src/evals/` | 规则断言，无 LLM-as-judge |
@@ -79,7 +79,7 @@
 
 0. [模块索引](modules/README.md) —— 九行矩阵 + 技术栈总表，**先看这一页再看单篇**
 1. [01 Agent Loop](modules/01-loop.md) —— 主循环与审批边界，最核心
-2. [06 检索与溯源](modules/06-rag.md) —— 唯一能现场演示"有据/无据"的模块
+2. [06 本地 Wiki 导航](modules/06-wiki.md) —— 目录渐进披露与出处边界；旧 RAG 记录见[归档](modules/06-rag-archive.md)
 3. [04 工具与 MCP](modules/04-tools.md) —— 权限分级怎么落到代码
 4. [09 评测与门禁](modules/09-eval.md) —— 所有数字的来源
 5. 其余按需
@@ -90,6 +90,6 @@
 
 - 「线上准确率 40/40」—— 40 条是合成开发回归，不是留出集。
 - 「已接入真实 DeepSeek」—— 默认路径是 `RuleClient` 规则替身，live 未验证。
-- 「完整 RAG 系统」—— 语料 2 篇 4 切片，是演示级，不是生产级。
+- 「当前使用向量 RAG」—— RAG 已退役；当前是本地 Wiki 目录导航，拒答不再由绝对分数阈值保证。
 - 「多 Agent 协作」—— 只有只读健康顾问子图，没有 handoff / supervisor。
 - 「支持任意中文口语」—— 只覆盖合成用例与少量测试问法。

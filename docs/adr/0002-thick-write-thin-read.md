@@ -4,6 +4,8 @@
 - **日期**：2026-11-26
 - **影响模块**：01 Agent Loop、04 工具与 MCP、05 记忆分层
 
+> 2026-12-07：写厚读薄的决策保留；下方 `retrieve_guide` 为历史工具名，当前指南通过 `list_guide_pages` → `read_guide_page` 导航，详见 [Wiki 说明](../modules/06-wiki.md)。
+
 ## 背景
 
 Agent 的两类动作风险完全不同：

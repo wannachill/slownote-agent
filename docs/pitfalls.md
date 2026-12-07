@@ -23,6 +23,8 @@
 
 ## 1. 资源与并发
 
+> P-01 至 P-04 是 Chroma / 向量 RAG 时期的资源与索引并发记录。当前 Wiki 路径不启动 Chroma；这些条目保留作历史排障证据。
+
 这一类坑的共同特征：**不报错、不崩、只是悄悄留下痕迹**，而痕迹往往在几十步之后才以另一种形式爆出来。
 
 ### P-01 临时目录被 `__del__` 提前删掉（本项目最贵的一个坑）
@@ -55,7 +57,7 @@
 
 **处理**：`_open_init_lock()` 对共享冲突退避重试（0.05→0.2s，预算 2s），耗尽才抛 `ChromaInitLockTimeout`；runtime 侧把「共享冲突」也归入可重试，不再缓存为永久失败。
 
-**尾巴（有意不修）**：`Path.open` 可能把共享冲突和 ACL 拒绝都报成 `errno=13, winerror=None`。实测目录级禁建时，既有文件仍能以 `a+b` 打开，新文件却建不了；换唯一文件名的探针能区分这一类问题，但不能识别既有 `.init.lock` 自身的 ACL 拒绝。本轮按收益判断不加探针，永久拒绝仍可能消耗约 2 秒退避。详见 [RAG 失败与兜底](modules/06-rag.md#5-失败与兜底)。
+**尾巴（有意不修）**：`Path.open` 可能把共享冲突和 ACL 拒绝都报成 `errno=13, winerror=None`。实测目录级禁建时，既有文件仍能以 `a+b` 打开，新文件却建不了；换唯一文件名的探针能区分这一类问题，但不能识别既有 `.init.lock` 自身的 ACL 拒绝。本轮按收益判断不加探针，永久拒绝仍可能消耗约 2 秒退避。详见[已退役 RAG 归档](modules/06-rag-archive.md#5-失败与兜底)。
 
 ### P-04 锁文件必须常驻，不能删
 
@@ -65,7 +67,7 @@
 
 **处理**：锁文件常驻索引目录，只锁内容不删文件。
 
-**谁在守**：`rag/store.py::_directory_lock` 的注释；`docs/modules/06-rag.md` §5 明文写了这条取舍。
+**谁在守**：`rag/store.py::_directory_lock` 的注释；[已退役 RAG 归档](modules/06-rag-archive.md) §5 记录了这条历史取舍。
 
 ### P-05 并发确认只能有一次提交
 
@@ -79,7 +81,9 @@
 
 ---
 
-## 2. RAG 检索
+## 2. RAG 检索（历史实现）
+
+以下 P-06 至 P-16 记录已退役的向量 RAG 代码，不代表当前知识路径。当前 Wiki 取舍见 [06 · 本地 Wiki 导航](modules/06-wiki.md)。
 
 这一类坑的共同特征：**分数看起来正常，但语义已经错了**——所以只能靠设计断言，不能靠肉眼。
 
@@ -168,6 +172,52 @@
 **处理（已修）**：同一目录的 `.init.lock` 保护 `rebuild → load`、`vectors` 懒加载与回收。当前集合先置 `ready` 并记录 `built_at`；之后只从 `baby_guides_v2_` 的非当前版本中按时间保留最近 1 个，只删有有效时间戳且超过 120 秒的其余旧版。删除失败只记 warning；已加载的检索使用内存向量，不受旧集合删除影响。
 
 **谁在守**：`tests/test_rag.py::test_prunes_only_superseded_guide_collections`（三版保留两版、无关集合不删、当前版已就绪）、`test_prune_keeps_versions_without_build_time_or_inside_grace_period`（无时间戳与宽限期内不删）、`test_cross_process_prune_waits_for_index_and_lazy_readback`（两条回读路径都守住锁；删后向量仍可用）。
+
+## 2.1 RAG → Wiki：缩小知识路径
+
+### P-a 小语料上向量与精排过度设计
+
+**现象**：语料只有 2 篇、4 节，summary 合计 190 字符；旧实现同时维护切片、embedding、BM25、RRF、精排、Chroma 版本锁和控制台。
+
+**证据**：退休前版本 `450ab40` 的向量 RAG 实现文件合计 869 行（不含同目录的 Wiki 加载器）；当前 `rag/` 为 2 个文件、297 行。旧 `test_rag.py` / `test_rag_lab.py` 有 35 个测试方法；把包含非 RAG 用例的 Streamlit 与阶段测试也全算入是 51 个，不是可复现的“48 项 RAG 测试”。原任务给出的约 73 ms 稳态数没有对应 benchmark 记录与计时口径，本批未独立验证。Karpathy 的 index 路线适用量级约百个来源、数百页，本语料远低于该范围。
+
+**处理**：退役向量检索，改为只读 raw、确定性编译页、短目录与按需读页；不据此宣称效果或延迟优于旧实现。
+
+**谁在守**：[Wiki 设计说明](modules/06-wiki.md)记录实际规模、行数、测试分母与拒答边界；旧实现细节留在[归档](modules/06-rag-archive.md)。
+
+### P-b 追星照搬会把小问题复杂化
+
+**现象**：llm-wiki skill v3 默认加入 FastEmbed、sqlite-vec、BM25 与 RRF；高星不等于适合当前数据规模。
+
+**根因**：把参考实现的完整技术栈当作目标，而不是按来源数量、页面数和可测收益选型。
+
+**处理**：借鉴其健康检查思路，不引入向量/混合检索；语料已有清晰章节，确定性编译更容易复现和 review。
+
+**谁在守**：[Wiki 参考映射](modules/06-wiki.md#1-参考映射)明确列出借鉴项和不照搬理由。
+
+### P-c index 与页面目录可能漂移
+
+**现象**：模型先读目录；若 index 漏页或指向旧路径，导航会看不到新页或读到无效目标。
+
+**处理**：`build_wiki.py` 确定性生成并支持 `--check`；`lint_wiki.py` 校验漏页、多页、链接、frontmatter 和 raw id；`rag.wiki.load_pages()` 校验 index 与页面元数据。
+
+**谁在守**：`tests/test_wiki.py::test_compiler_is_deterministic_and_check_detects_one_byte_change`、`test_lint_reports_an_index_that_omits_a_page`。
+
+### P-d 评测与运行时各自拼证据会制造假失败
+
+**现象**：迁移中若运行时和评测各自生成 section evidence，`chunk_id` 或 locator 算法稍有差异就会让正确回答被判失败。
+
+**处理**：运行时工具、旧 Graph、构建校验、lint 和 harness 评测统一调用 `rag.wiki.load_pages()` / `section_evidence()`；评测期望不再从 raw 自行拼第二套 chunk。
+
+**谁在守**：`src/evals/harness_run.py` 导入 `load_pages`、`section_evidence`；`tests/test_wiki.py::test_evidence_identity_and_locator_are_stable` 固定出处身份。
+
+### P-e 三处工具白名单漏同步（历史风险）
+
+**现象**：工具名若只加入注册表、未同步工具 scope 与 ledger 白名单，带 trace 的调用可能在运行时被拒或报 `ValueError`。
+
+**处理**：本次文档批次没有复现该问题；当前工具名需同时核对 `harness/tool_scope.py` 与 `src/observability/ledger.py` 的注册集合。尚无一个统一测试自动比较全部白名单，不能声称风险已被完全消除。
+
+**谁在守**：`tests/test_harness.py` 覆盖工具路由，`tests/test_harness_observability.py::test_retry_feedback_is_traced_instead_of_crashing_the_run` 覆盖 trace 事件；新增工具仍需人工检查所有白名单。
 
 ---
 
@@ -505,7 +555,7 @@ Python 3.12+ 改用 `onexc`。这类“写法过时但不报错”的问题只�
 | 对话库 400 条上限 | 显式取舍 | 超长会话时被丢的轮次连同其事实一起消失 |
 | 真实 DeepSeek live 未验证 | 明确的验证边界 | 任何“模型准确率”的说法都必须带上“离线规则替身” |
 | 宽泛异常捕获 | 多数是 fail-closed 且有各自文案 | 把“检索故障”降级成“无证据”这一类，仍然是最高风险面 |
-| Chroma HNSW 偶发错误 | P-01/P-02 已定位临时目录提前清理和句柄泄漏两类触发因素。冻结演示里同快照复跑通过的报错仍待归因 | 再现时保存原 client 的按 ID 回读、向量回读及关闭重开对照 |
+| 冻结证据中的 Chroma HNSW 偶发错误 | 属旧向量 RAG 历史路径；P-01/P-02 定位过临时目录提前清理与句柄泄漏，冻结演示中的另一条报错仍待归因。当前 Wiki 不使用 HNSW | 若复现旧版环境，再保存原 client 的按 ID 回读、向量回读及关闭重开对照 |
 
 ---
 

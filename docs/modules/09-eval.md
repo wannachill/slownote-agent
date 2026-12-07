@@ -1,5 +1,7 @@
 # 09 · 评测与门禁
 
+> Wiki 迁移后曾为 254 项，SN-35 受限修复新增 4 项后全量 258 项通过；本批 harness 为 40/40（工具 52/52），旧 Graph 从 39/40 恢复为 40/40、退出码 0。其余历史细分数字须与迁移前报告区分。两套 40 条独立回归，不合并分母。
+
 > **状态：部分实现** ｜ 代码：`src/evals/run.py`（旧 Graph 40 条）、`src/evals/harness_run.py`（harness 40 条）、`src/evals/dataset.json`、`harness_dataset.json` ｜ 验证：`tests/test_evals.py`
 
 ## 0. 速览（面试先看这一屏）
@@ -11,10 +13,10 @@
   → ① harness 40 条：逐轮断言 route_ok / status_ok / draft_ok / db_ok
   → ② 旧 Graph 40 条：意图分类、槽位 F1、工具成功率、幻觉代理
   → ③ 报告落盘：每条用例的 checks 与脱敏 trace，可回看
-  → ④ 全量单测 285 项作为逻辑回归（unittest discover）
+  → ④ 全量单测 258 项作为逻辑回归（unittest discover）
 ```
 
-**技术栈与模型**：unittest（285 项）· 自写 `src/evals/run.py` 与 `src/evals/harness_run.py`（不用 pytest-benchmark）· 默认执行路径是 `RuleClient` 规则替身，**不是真实模型** · 无 LLM-as-judge、无留出集 · 测试临时目录由 `tests/support.py` 统一收尾（停 Chroma → gc → 重试删），跑完不留垃圾
+**技术栈与模型**：unittest（258 项）· 自写 `src/evals/run.py` 与 `src/evals/harness_run.py`（不用 pytest-benchmark）· 默认执行路径是 `RuleClient` 规则替身，**不是真实模型** · 无 LLM-as-judge、无留出集 · 测试临时目录由 `tests/support.py` 统一收尾（显式收尾 → gc → 重试删），跑完不留垃圾
 
 **核心要点**
 
@@ -23,7 +25,7 @@
 3. **`db_ok` 直接查 SQLite 终态**：不信模型的自述，写入 / 未写入 / 已撤销都以库为准。
 4. **答得好不好目前证明不了**：没有 judge、没有人工标注锚点。硬要说质量，就先做 30 条人工标注算 κ，κ < 0.6 的 judge 只能粗筛不能自证。
 
-**关键参数**：2 套 × 40 条 · harness 每轮 4 个 check · 全量单测 285 项 · Graph 幻觉代理 0/14、工具 19/19 · harness 事实错配代理 0/13、工具 49/49
+**关键参数**：2 套 × 40 条 · harness 每轮 4 个 check · 全量单测 258 项 · Graph 幻觉代理 0/14、工具 19/19 · harness 事实错配代理 0/13、工具 52/52
 
 ## 1. 职责边界
 
@@ -43,8 +45,8 @@
 
 | 评估 | 入口 | 用例 | 覆盖 | 结果 |
 |---|---|---|---|---|
-| 旧 Graph | `python -m src.evals.run` | 40 | 确定性工作流：意图、槽位、工具、端到端、幻觉代理 | 40/40；工具 19/19；幻觉代理 0/14 |
-| harness | `python -m src.evals.harness_run` | 40 | 自主循环：路由、状态、草稿、DB 终态 | 40/40；工具 49/49；事实错配代理 0/13 |
+| 旧 Graph | `python -m src.evals.run` | 40 | 确定性工作流：意图、槽位、工具、端到端、幻觉代理 | 40/40（SN-35 修复后，退出 0）；工具 19/19；幻觉代理 0/14 |
+| harness | `python -m src.evals.harness_run` | 40 | 自主循环：路由、状态、草稿、DB 终态 | 40/40；工具 52/52；事实错配代理 0/13 |
 
 两套跑的是不同执行路径，用例不同、失败含义不同。旧 Graph 在评估完成后写入报告和 trace，全通过退出 `0`，存在失败样本退出 `1`，配置或运行导致评估未完成时退出 `2`。合并成一个分数会让"改坏了哪一层"变得不可见——这是我不合并的唯一理由，也是面试里最能体现工程判断的一点。
 
@@ -81,14 +83,14 @@
 | 无留出集 | 无法评估泛化 | 从合成集切 20% 冻结不用 |
 | 无回归门禁 | 改坏了靠自觉 | CI 里跑两套 40 条，失败即阻断 |
 | 无 pairwise 对比 | 无法比较两版策略 | 同一问题两版输出盲评 |
-| 无 RAG 检索指标 | recall@k / MRR 缺失 | 语料扩到几百切片后才有意义 |
+| 无 Wiki 导航质量盲测 | 两页四节合成回归无法证明泛化 | 增加独立标注问题集，评估挑页、章节支持与拒答 |
 
 ## 6. 指标与现状
 
 | 项 | 值 | 性质 |
 |---|---|---|
-| 全量单测 | 285/285 | 逻辑回归，可复现（`python -m unittest discover -s tests`） |
-| 旧 Graph 40 条 | 40/40 | 合成开发集 |
+| 全量单测 | 258/258 | 逻辑回归，可复现（`python -m unittest discover -s tests`） |
+| 旧 Graph 40 条 | 40/40 | 合成开发集；SN-35 受限修复后重跑，非留出集 |
 | harness 40 条 | 40/40 | 合成开发集 |
 | 事实核验代理 | Graph 0/14；harness 0/13 | 两套口径各自计数，非人工判定 |
 | judge 与人工一致率 | — | 未建立 |

@@ -10,12 +10,12 @@
 
 | 入口 | 启动命令 | 定位 | 检索链路 | 评估归属 |
 | --- | --- | --- | --- | --- |
-| 旧 Graph CLI | `python -m app.cli --offline` | 旧确定性工作流，保留作安全层与对照层 | 统一 `rag/` | `src.evals.run`（旧 Graph 40 条） |
-| Streamlit | `streamlit run app/streamlit_app.py` | harness 主循环 + 文字/录音输入 | `context/` 的多轮历史、预算、摘要与对话落盘 | `tests/test_streamlit_rag.py` 10 项；不计入 40 条 |
-| 自主 Agent CLI | `python -m app.agent_cli --offline` | **当前主入口**：harness 工具循环、宿主确认/撤销、命名会话 | 统一 `rag/` | `src.evals.harness_run`（独立 harness 40 条） |
-| RAG 实验室 | `streamlit run app/rag_lab.py` | 只读可视化控制台：检索诊断、语料切片、索引状态 | `rag/` 的 `inspect()` 与只读语料视图 | `tests/test_rag_lab.py`；不读写记录库，不计入 40 条 |
+| 旧 Graph CLI | `python -m app.cli --offline` | 旧确定性工作流，保留作安全层与对照层 | 本地 Wiki 目录/页面证据 | `src.evals.run`（旧 Graph 40 条） |
+| Streamlit | `streamlit run app/streamlit_app.py` | harness 主循环 + 文字/录音输入 | `context/` 历史与本地 Wiki 读页 | `tests/test_streamlit_rag.py`；不计入 40 条 |
+| 自主 Agent CLI | `python -m app.agent_cli --offline` | **当前主入口**：harness 工具循环、宿主确认/撤销、命名会话 | Wiki 两步导航：`list_guide_pages` → `read_guide_page` | `src.evals.harness_run`（独立 harness 40 条） |
+| Wiki 控制台 | `streamlit run app/rag_lab.py` | 只读页面工具：目录浏览、读页预览、一致性检查 | `rag/wiki.py` 与 `data/guides/wiki/` | `tests/test_rag_lab.py`；不读写记录库，不计入 40 条 |
 
-四套入口的评估分母互相独立，不能合并，也不是线上准确率。检索只有一套：四个入口共用 `rag.KnowledgeInvoker`。旧 Graph CLI 不是自主 CLI 每次写入前的必经层。RAG 实验室不是业务写入入口。
+四套入口的评估分母互相独立，不能合并，也不是线上准确率。三个业务入口共用本地 Wiki 语料与出处结构；Wiki 控制台只浏览目录、页面与编译一致性。旧 Graph CLI 不是自主 CLI 每次写入前的必经层，控制台也不是业务写入入口。
 
 ## 2. 顶层目录职责
 
@@ -24,7 +24,7 @@ slownote-agent/
 ├── app/               # 交互入口：CLI、Streamlit、自主 CLI、ASR
 ├── harness/           # 自主 Agent 运行支架（本次重点）
 ├── context/           # 上下文工程：估算/抽事实/分额度/压缩/拼装/落盘 + 观测遮蔽
-├── rag/               # 唯一 RAG 全链路：切片/向量/粗排/精排/准入/检视
+├── rag/               # 本地 Wiki 页面加载、目录解析与出处构造
 ├── src/               # 旧确定性工作流与共享基础能力
 ├── data/              # 语料、合成种子、本地运行产物
 ├── docs/              # PRD、面试稿、评估报告、演示证据
@@ -42,7 +42,7 @@ slownote-agent/
 | `agent_cli.py` | 自主 Agent 主入口。支持 `--offline`、`--trace`、`--namespace/--session/--baby`；可选实验 `--jev-synthetic`（默认关闭，与 `--offline` 互斥） |
 | `cli.py` | 旧 Graph 文字 CLI，走确定性工作流 |
 | `streamlit_app.py` | 浏览器页面：文字输入、录音转写、确认回显与画像；每轮调用 `harness` 的 `run(history=...)`，确认走 `confirm()`，放弃走 `取消` 命令 |
-| `rag_lab.py` | RAG 控制台：四个只读页签（检索诊断 / 门槛分析 / 语料与切片 / 索引状态）；不读写业务库 |
+| `rag_lab.py` | Wiki 控制台：目录浏览、读页预览、一致性检查；不读写业务库 |
 | `asr.py` | Vosk 离线语音转写；依赖本地解压模型目录，无模型时可纯打字 |
 
 ### 2.2 `harness/` — 自主 Agent Harness
@@ -58,17 +58,12 @@ slownote-agent/
 | `fast_route.py` | 可选 Jev 指南快路由（白名单触发的 guide/other 二分类 hint，默认关闭） |
 | `__init__.py` | 对外导出 `open_harness()` 等接口 |
 
-### 2.3 `rag/` — 唯一的 RAG 全链路
+### 2.3 `rag/` — 本地 Wiki 加载层
 
 | 文件 | 作用 |
 | --- | --- |
-| `chunking.py` | 结构化切片（长度上限、重叠、元数据保留、章节序号） |
-| `embedding.py` | hash 字面向量与可选本地 BGE-M3 后端 |
-| `retrieval.py` | BM25 + 向量扫描 + RRF 粗排 |
-| `rerank.py` | 精排、绝对相关性阈值与拒答 |
-| `store.py` | Chroma 本地持久化、版本指纹与就绪校验；同目录锁保护构建、回读和旧集合回收 |
-| `invoke.py` | `KnowledgeInvoker.index()/invoke()/inspect()/close()`；三态 `grounded / no_evidence / unavailable` |
-| `types.py` | 证据与调用结果的数据结构；`Chunk.citation` 给出「文档 ID-章节序号」的可读出处 |
+| `wiki.py` | 解析 index/frontmatter、加载页面、检查本轮目录读取状态、构造稳定 evidence |
+| `__init__.py` | 包标记；Wiki API 由 `rag.wiki` 显式导入 |
 
 ### 2.4 `context/` — 上下文工程
 
@@ -94,7 +89,7 @@ slownote-agent/
 | `memory/` | profile 画像、checkpoint |
 | `observability/` | 成本延迟账本与脱敏 trace span |
 | `evals/` | 两套评估：`run.py`（旧 Graph）、`harness_run.py`（自主 harness） |
-| `models/`、`runtime.py`、`paths.py` | 模型适配、共享运行时装配（四个入口都经它接入 `rag/`）、路径安全校验 |
+| `models/`、`runtime.py`、`paths.py` | 模型适配、旧 Graph 运行时装配与本地 Wiki 接入、路径安全校验 |
 
 ### 2.6 `data/`
 
@@ -103,7 +98,8 @@ slownote-agent/
 | `guides/` | 两份育儿指南 JSON（小型样例语料）+ 说明 | 语料，保留 |
 | `mock/seed.json` | 合成种子数据 | 语料，保留 |
 | `runtime/offline-*.sqlite3` | 默认本地记录/画像/checkpoint 库 | 运行产物，保留（不入库） |
-| `runtime/chroma/` | RAG 默认本地索引 | 运行产物，保留 |
+| `guides/wiki/` | 从只读 `nhs.json` 确定性编译的页面、目录与构建日志 | 可重建产物，Git 跟踪 |
+| `runtime/chroma/` | 旧向量 RAG 遗留索引（如本机仍存在） | 当前代码不读取；是否清理由用户另行决定 |
 | `runtime/harness-{mode}-context.sqlite3/` | 按会话落盘的压缩摘要；和 records 分开，删了只回到整段重算 | 运行产物，可删 |
 | `runtime/harness-{mode}-dialog.sqlite3/` | 页面会话的对话轮次（刷新后接续）；删了这段对话就没了，记录不受影响 | 运行产物，慎删 |
 | `runtime/vosk-model-small-cn-0.22/` | 已解压的离线 ASR 模型（`am/final.mdl`） | 模型，保留（不入库） |
@@ -126,9 +122,9 @@ slownote-agent/
 | [01 Agent Loop](modules/01-loop.md) | 主循环、审批边界、有界错误回灌 |
 | [02 意图与路由](modules/02-routing.md) | Jev 快路由实验，为什么它不算意图识别 |
 | [03 上下文工程](modules/03-context.md) | 预算、抽取式压缩、四段拼装、摘要与对话落盘的实测数字，以及压缩不是无损、历史有上限的那一面 |
-| [04 工具与 MCP](modules/04-tools.md) | 六个工具、四类权限、MCP scope 隔离 |
+| [04 工具与 MCP](modules/04-tools.md) | 七个注册工具、五个模型可见工具、四类权限与 MCP scope 隔离 |
 | [05 记忆分层](modules/05-memory.md) | 已有三层、缺情景记忆与写入判据 |
-| [06 检索与溯源](modules/06-rag.md) | 链路参数、三态、为什么用 hash 向量、召回指标为何不算 |
+| [06 本地 Wiki 导航](modules/06-wiki.md) | 编译、两级披露、出处、拒答边界；旧实现见[归档](modules/06-rag-archive.md) |
 | [07 安全边界](modules/07-guardrails.md) | 拒绝推断、双签名，以及 injection 缺口 |
 | [08 可观测](modules/08-observability.md) | 五层 span、成本口径、未对齐 OTel |
 | [09 评测与门禁](modules/09-eval.md) | 两套分母、断言维度、为什么暂时不上 judge |
@@ -151,7 +147,7 @@ slownote-agent/
 | [harness 评估](harness-eval-results.md) | `src.evals.harness_run` 的 40 条（独立分母） |
 | [离线 CLI 演示脚本](demo-script.md) | 面试现场六步演示、话术、异常处置 |
 | [演示证据](demo-evidence-20261126.md) | 冻结版实际运行证据与状态链 |
-| [RAG 实验室说明](rag-lab.md) | 可视化控制台用法、四阶段分数、语料切片与索引状态 |
+| [Wiki 控制台说明](rag-lab.md) | 目录浏览、读页预览与一致性检查 |
 
 ## 4. 快速开始
 
@@ -178,6 +174,6 @@ python -m venv .venv
 
 - 默认离线跑的是 **RuleClient 规则替身**，不是真实 LLM；mock transport 只验证协议，都不是在线调用。
 - 真实 **DeepSeek live、Jev live、浏览器麦克风 ASR** 均未验证。
-- BGE-M3 / Cross-Encoder 只验证加载边界与参数契约，未加载真实权重测效果。
+- BGE-M3 / Cross-Encoder 属于已退役 RAG 路径；当时未加载真实权重测效果，当前不提供这两个后端。
 - 两套 40 条是合成开发回归，不是留出集、不是线上准确率；P50/P95 是本机单次观测，不是 SLO。
 - Jev 不是完整意图识别模块，只是白名单触发的 guide/other 二分类 hint 实验，默认关闭。

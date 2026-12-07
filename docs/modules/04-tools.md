@@ -1,13 +1,13 @@
 # 04 · 工具与 MCP
 
-> **状态：已实现** ｜ 代码：`harness/tools.py`（185 行）、`src/tools/mcp_server.py`、`src/tools/mcp_client.py`、`src/tools/grants.py` ｜ 验证：`tests/test_harness.py`、`tests/test_scaffold.py` 5 项
+> **状态：已实现** ｜ 代码：`harness/tools.py`（204 行）、`src/tools/mcp_server.py`、`src/tools/mcp_client.py`、`src/tools/grants.py` ｜ 验证：`tests/test_harness.py`、`tests/test_scaffold.py`
 
 ## 0. 速览（面试先看这一屏）
 
 **技术路线**
 
 ```text
-工具定义（6 个 / 4 种 kind）
+工具定义（7 个注册 / 4 种 kind，模型可见 5 个）
   → ① 注册表按 kind 过滤 → 模型只看到 read + proposal（commit / undo 连签名都拿不到）
   → ② schemas() 生成 JSON Schema（严格模式，additionalProperties=false）→ 可按路由收窄成子集
   → ③ 调用：registry.call() 校验 kind + 参数 → 越权返回 not_allowed，整批不执行
@@ -22,9 +22,9 @@
 1. **三层防线互相独立**：看不见（`MODEL_KINDS` 过滤）→ 调不动（`registry.call()` 校验 kind）→ 想伪造也不行（grant 需要宿主持有的 secret）。任一层单独成立。
 2. **不靠提示词当安全边界**：`commit_record` / `undo_last` 根本不在 tools 列表里，模型不知道它们存在，而不是「告诉它别调」。
 3. **MCP scope 是进程级隔离**：`build_mcp_server(read, write=None)` 让 read 进程里没有写工具的代码路径，不是配置约束。
-4. **schema 是固定开销大头**：4 个可见工具 369 token，所以 02 的工具子集路由能省下真金白银。
+4. **schema 是固定开销的一部分**：模型可见 5 个工具；知识查询拆成目录和读页两步，详情按需加载。
 
-**关键参数**：6 个工具（read 3 / proposal 1 / commit 1 / undo 1）· 4 种 kind · 全量 schema 369 token · 模型可见 4 个
+**关键参数**：7 个注册工具（read 4 / proposal 1 / commit 1 / undo 1）· 4 种 kind · 模型可见 5 个
 
 ## 1. 职责边界
 
@@ -40,12 +40,13 @@
 - 业务语义校验（属 07 安全边界）
 - 谁来决定确认（属 01 循环，宿主裁决）
 
-## 2. 六个工具
+## 2. 七个注册工具
 
 | 工具 | kind | 模型可见 | 作用 |
 |---|---|---|---|
 | `query_records` | read | 是 | 查询本地记录统计 |
-| `retrieve_guide` | read | 是 | 按原话检索指南，返回出处 |
+| `list_guide_pages` | read | 是 | 列出短目录，作为知识查询第一步 |
+| `read_guide_page` | read | 是 | 按本轮目录中的 `page_id` / `section` 读页并返回出处 |
 | `weekly_report` | read | 是 | 最近七个已结束自然日的周报 |
 | `propose_record` | proposal | 是 | 提出草稿，**不写库** |
 | `commit_record` | commit | **否** | 执行已批准草稿 |
@@ -100,7 +101,7 @@ CLI 和其他默认 Harness runtime 退出时显式关闭；Streamlit 用 `st.ca
 
 ## 7. 指标与现状
 
-- 工具数 6（read 3 / proposal 1 / commit 1 / undo 1）
+- 注册工具数 7；模型可见 5 个（read 4 / proposal 1），commit 与 undo 不可见
 - schema 校验、越权拒绝、grant 校验均有单测覆盖
 - MCP 只读回归覆盖三次查询只启动一次、每次重新发现，以及真实子进程退出后的单次重连。性能实测见[工程踩坑录](../pitfalls.md#p-61-mcp-读取每次启动子进程)。
 - **未验证**：真实 MCP 宿主（Claude Desktop / Codex）下的端到端连通性，只验证了本地 client 与 server 的协议契约
@@ -109,7 +110,7 @@ CLI 和其他默认 Harness runtime 退出时显式关闭；Streamlit 用 `st.ca
 
 | 缺口 | 影响 | 备注 |
 |---|---|---|
-| 工具只有 6 个 | 展示面窄，面试官会觉得"就这些？" | 可加：日志检索、偏好设置、导出 |
+| 模型可见工具只有 5 个 | 展示面刻意收窄到演示业务 | 不以堆工具数量作为能力指标 |
 | 无工具级超时 | 慢工具会拖住整个循环 | 需与预算模块一起做 |
 | 无工具级重试策略 | 网络类工具失败即终止 | 当前工具都是本地，暂不需要 |
 | MCP 未做 server 端鉴权中间件 | 依赖 secret 而非身份 | 本地场景可接受，需说明 |

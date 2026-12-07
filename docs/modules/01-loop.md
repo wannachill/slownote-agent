@@ -1,6 +1,6 @@
 # 01 · Agent Loop（Harness）
 
-> **状态：已实现** ｜ 代码：`harness/agent.py`（623 行）、`harness/runtime.py`、`harness/tools.py` ｜ 验证：`tests/test_harness.py` 31 项 + `tests/test_text_flow.py` 9 项
+> **状态：已实现** ｜ 代码：`harness/agent.py`（680 行）、`harness/runtime.py`、`harness/tools.py` ｜ 验证：`tests/test_harness.py` 31 项 + `tests/test_text_flow.py` 9 项
 
 ## 0. 速览（面试先看这一屏）
 
@@ -84,7 +84,7 @@
 
 ## 5. 指标与现状
 
-- 全量单测 285 项通过，其中反馈闭环专项 6 项（`tests/test_harness.py::ToolFeedbackLoopTests`）
+- 全量单测 258 项通过，其中反馈闭环专项 6 项（`tests/test_harness.py::ToolFeedbackLoopTests`）
 - harness 评估 40/40（合成用例，独立分母）
 - 工具预算专项 2 项（`tests/test_harness.py::ToolLoopBudgetTests`）：第 12 次后不再请求模型，超额批次整批拒绝，模型或工具跨过 60 秒后停止派发。
 

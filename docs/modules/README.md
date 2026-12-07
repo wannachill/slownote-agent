@@ -7,14 +7,14 @@
 | # | 模块 | 一句话 | 技术路线（关键步骤） | 技术栈与模型 | 关键参数 | 状态 |
 |---|---|---|---|---|---|---|
 | 01 | [Agent Loop](01-loop.md) | 模型决策 → 权限预检 → 执行 → 回灌，最多 6 轮 | 拼上下文 → 模型决策 → 整批权限预检 → 执行 + 截断回灌 → 终态分类 | OpenAI SDK tool calling · `deepseek-v4-flash`（temperature=0）· 离线 `RuleClient` · SQLite | `MAX_TURNS=6` · 单批 ≤8 · 总计 ≤12 · 60 秒派发截止 · 回灌 ≤1 | 已实现 |
-| 02 | [意图与路由](02-routing.md) | 工具子集 + Jev 快路由（实验，默认关） | 关键词四类打分 → 命中 1/2/0≥3 类决定子集 → 首轮窄、二轮起全量 | 正则词表（无模型）· typesafe.ai/systemone 少样本分类 | schema 369 → 67–153 token · 阈值 0.85 / 0.80 | 子集已接入；Jev 未标定 |
-| 03 | [上下文工程](03-context.md) | 估算 → 抽事实 → 分额度 → 压缩 → 拼装 → 落盘 | 六层流水线 + 观测截断/遮蔽 + 双库落盘 | 纯 Python（不调模型/tokenizer）· sqlite3 · 抽取式摘要 | 4096 / 512 · 固定 461 · `keep_recent=4` · 观测 320 | 六层落地 |
-| 04 | [工具与 MCP](04-tools.md) | 6 个工具、4 种 kind，模型只见 read + proposal | kind 过滤 → schema → 调用校验 → grant 双签 → MCP scope 隔离 | JSON Schema 严格校验 · MCP 1.30 stdio · HMAC-SHA256 · SQLite readonly | 6 工具 · 4 kind · schema 369 token | 已实现 |
+| 02 | [意图与路由](02-routing.md) | 工具子集 + Jev 快路由（实验，默认关） | 关键词四类打分 → 命中 1/2/0≥3 类决定子集 → 首轮窄、二轮起全量 | 正则词表（无模型）· typesafe.ai/systemone 少样本分类 | schema 435 → 单工具 57–153 token · 阈值 0.85 / 0.80 | 子集已接入；Jev 未标定 |
+| 03 | [上下文工程](03-context.md) | 估算 → 抽事实 → 分额度 → 压缩 → 拼装 → 落盘 | 六层流水线 + 观测截断/遮蔽 + 双库落盘 | 纯 Python（不调模型/tokenizer）· sqlite3 · 抽取式摘要 | 4096 / 512 · 当前固定 583（system 148 + schema 435） · `keep_recent=4` · 观测 320 | 六层落地 |
+| 04 | [工具与 MCP](04-tools.md) | 7 个注册工具，模型可见 5 个 | kind 过滤 → schema → 调用校验 → grant 双签 → MCP scope 隔离 | JSON Schema 严格校验 · MCP 1.30 stdio · HMAC-SHA256 · SQLite readonly | 7 注册 · 5 可见 · 4 kind | 已实现 |
 | 05 | [记忆分层](05-memory.md) | 草稿真源 + 命名会话 + 结构化画像 | 工作记忆（TTL）→ 会话记忆 → 画像 CAS → 冲突重载 | sqlite3 · 版本号 CAS · 无向量、无 Mem0 | `DRAFT_TTL=15min` · 3 层 · 2 个画像字段 | 部分实现 |
-| 06 | [检索与溯源](06-rag.md) | 切片 → BM25 + 向量 → RRF → 精排 → 三态 | 结构化切片 → 双路召回 → RRF(k=60) → 词面精排 → 绝对门槛 → 溯源 | Chroma 1.5.9 · 自写 BM25 · hash-512 · 可选 BGE-M3 | 400/60 · `DIM=512` · `coarse_k=8` · 门槛 0.68 | 演示规模 |
+| 06 | [本地 Wiki 导航](06-wiki.md) | 目录 → 按需读页 → 支持性检查 → 出处 | `nhs.json` → 确定性编译 → `index.md` → `list_guide_pages` → `read_guide_page` | Python 标准库 · 本地 Markdown · 统一 `load_pages()` | 2 页 / 4 节 · 目录估算 72 token · 无向量门槛 | 已实现（演示语料） |
 | 07 | [安全边界](07-guardrails.md) | 只认原话里的值，不推断 | 归一 → 显式值抽取 → 草稿校验 → 置信度门控 → 双签写入 | 正则 + NFKC · `utcoffset()` · `hmac.compare_digest` | `MIN_CONFIDENCE=0.75` · 1–500 mL · kg ≤60 | 部分实现 |
 | 08 | [可观测](08-observability.md) | 五层 span，只记工具名/错误码/层名 | 入口 → 模型 → harness → 工具 → 成本估算 | 自建 ledger · 白名单 NAMES/CODES · 无 OTel | 5 层 · 3 类可记信息 · 三档计价 | 部分实现 |
-| 09 | [评测与门禁](09-eval.md) | 两套 40 条，分母不合并 | 合成用例 → 逐轮断言 → 报告落盘 → 全量单测回归 | unittest · 自写 run/harness_run · `RuleClient` 默认路径 | 2×40 条 · 4 check/轮 · 285 项单测 | 开发回归 |
+| 09 | [评测与门禁](09-eval.md) | 两套 40 条，分母不合并 | 合成用例 → 逐轮断言 → 报告落盘 → 全量单测回归 | unittest · 自写 run/harness_run · `RuleClient` 默认路径 | 2×40 条 · 4 check/轮 · 258 项单测 | 开发回归 |
 
 ## 2. 技术栈与模型总表
 
@@ -26,11 +26,10 @@
 | 校验 | 自建注册表 + JSON Schema 严格模式 | 04 / 07 | 参数错在进业务前拦住；`additionalProperties=false` 直接拒多余字段 |
 | 凭据 | HMAC-SHA256 + `hmac.compare_digest` | 04 / 07 写入 | 版本号可猜，签名不可伪造；常数时间比对防时序侧信道 |
 | 存储 | SQLite（records / checkpoint / 摘要库 / 对话库） | 01 / 03 / 05 | 本地单用户，事务就够；四个库分文件是为了「删它安不安全」一眼可判 |
-| 检索 | Chroma 1.5.9 + 自写 BM25 + RRF(k=60) | 06 | 中文小语料 BM25 极强，向量补口语问法；RRF 绕开两路分数不可比 |
-| 向量 | hash-512（blake2s 字符 bigram），可选 BGE-M3 | 06 | 确定性、零下载、CI 可断言；**是取舍不是效果最优** |
+| 知识导航 | 本地 Wiki `index.md` + 按需读页 | 06 | 两页四节时目录导航更直接；不声称召回质量优于 RAG |
 | 上下文 | 纯 Python 估算 + 抽取式压缩 | 03 | 不调模型就能算、能 diff、能写测试；生成式摘要要先花一次调用 |
 | 观测 | 自建 ledger span + 白名单 | 08 | 没接 OTel/Langfuse 是缺口，但脱敏是「不写」而非「写了再脱」 |
-| 测试 | unittest 285 项 + 两套 40 条合成集 | 09 | 无 pytest 插件依赖；两套分母分开才定位得到「哪一层掉了」 |
+| 测试 | unittest 258 项 + 两套独立 40 条合成集 | 09 | 无 pytest 插件依赖；两套分母分开才定位得到「哪一层掉了」 |
 | 前端 | Streamlit 1.67 + AppTest | 03 / 页面 | 页面与 CLI 共用同一条 harness，AppTest 离线验证 |
 
 ## 3. 被问到什么，去看哪一节
@@ -39,7 +38,7 @@
 |---|---|---|
 | 你怎么保证模型不会偷偷写库？ | [04 §3 三层防线](04-tools.md) | [01 §0/§2 提案-确认](01-loop.md) |
 | 上下文超预算怎么办？ | [03 §0 速览](03-context.md) | [02 §3 工具子集](02-routing.md)（先降固定开销） |
-| 你怎么防幻觉？ | [06 §3 三态](06-rag.md) | [01 无据拒答](01-loop.md) |
+| 你怎么防幻觉？ | [06 §3 能力边界](06-wiki.md) | [01 无据拒答](01-loop.md) |
 | 多轮对话怎么记住？刷新呢？ | [03 §7 落盘](03-context.md) | [05 为什么对话轮次不放记忆层](05-memory.md) |
 | 工具返回特别长怎么办？ | [03 §4.1 截断与遮蔽](03-context.md) | 说明「现有工具不触发，是防御性设施」 |
 | 用了什么模型？换模型要改哪里？ | 本页 §2 | [01 §3 选型](01-loop.md) |
@@ -58,13 +57,13 @@
   → 03 上下文：估算 → 抽事实 → 分额度 → 压缩 → 四段拼装
   → 01 循环：模型决策（tool calling）
         ├─ 04 工具：schema 校验 / kind 权限 / grant 双签 / MCP scope
-        ├─ 06 RAG：双路召回 → RRF → 精排 → 三态 + 出处
+        ├─ 06 Wiki：目录 → 按需读页 → 支持检查 → 拒答或出处
         ├─ 07 护栏：只认原话里的值，单位与时区交叉校验
         └─ 05 记忆：草稿落 SQLite 当真源，画像带版本号
   → 回灌结果（超预算时截断 / 遮蔽）→ 再决策，≤6 轮 / ≤12 次工具 / 60 秒派发截止
   → 宿主确认 → 写库（模型无权直写）
   → 08 观测：五层 span + 显式单价，只记工具名与错误码
-  → 09 评测：两套 40 条 + 285 项单测，分母不合并
+  → 09 评测：两套 40 条 + 258 项单测，分母不合并
 ```
 
 ## 5. 阅读顺序建议
